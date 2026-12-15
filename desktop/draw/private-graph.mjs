@@ -7,12 +7,13 @@ const facebookHosts = new Set(['facebook.com','www.facebook.com','m.facebook.com
 const keyPattern = /^[A-Za-z0-9_-]{1,160}$/;
 
 export class PrivateGraphError extends Error {
-  constructor(message, {outcome = 'failed', auth = false, limited = false, code, subcode} = {}) {
+  constructor(message, {outcome = 'failed', auth = false, limited = false, routing = false, code, subcode} = {}) {
     super(message);
     this.name = 'PrivateGraphError';
     this.outcome = outcome;
     this.auth = auth;
     this.limited = limited;
+    this.routing = routing;
     if (Number.isInteger(code)) this.code = code;
     if (Number.isInteger(subcode)) this.subcode = subcode;
   }
@@ -168,11 +169,14 @@ export function createPrivateGraph({fetchImpl = globalThis.fetch} = {}) {
     if (!response.ok || data?.error) {
       const error = data?.error ?? {};
       const code = error.code, subcode = error.error_subcode;
-      const auth = response.status === 401 || [102,190,10,200,294].includes(code);
+      const routing = (code === 10 && subcode === 2018300) || (code === 100 && subcode === 2534037);
+      const auth = !routing && (response.status === 401 || [102,190,10,200,294].includes(code));
       const limited = response.status === 429 || [4,17,32,613,80001].includes(code);
       const suffix = Number.isInteger(code) ? '（Meta ' + code + (Number.isInteger(subcode) ? '/' + subcode : '') + '）' : '';
-      const result = new PrivateGraphError((auth ? '粉專權杖或權限不足，請重新授權後啟動。' : limited ? 'Meta 已限制傳送頻率，請稍後重新啟動。' : 'Meta 未完成這項操作。') + suffix,
-        {outcome:response.status >= 500 || error.is_transient ? 'uncertain' : 'failed', auth, limited, code, subcode});
+      const message = routing ? '此對話目前由其他應用程式接管，請先完成對話交接後再重試。' :
+        (auth ? '粉專權杖或權限不足，請重新授權後啟動。' : limited ? 'Meta 已限制傳送頻率，請稍後重新啟動。' : 'Meta 未完成這項操作。') + suffix;
+      const result = new PrivateGraphError(message,
+        {outcome:!routing && (response.status >= 500 || error.is_transient) ? 'uncertain' : 'failed', auth, limited, routing, code, subcode});
       // Retain only the fact of a field rejection, never Meta's potentially sensitive message.
       result.fieldRejected = [100,10,200,2500].includes(code) && !error.is_transient &&
         /\bfields?\b|\bfrom\b|\bpermalink_url\b/.test(error.message ?? '');

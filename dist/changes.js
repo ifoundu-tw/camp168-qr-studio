@@ -3,7 +3,7 @@
   const publishedAt = Date.parse('2026-12-16T01:20:00+08:00');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '新增臉書已私文章任務，支援背景回覆與姓名補齊。'
+    '修正私訊對話接管提示，避免誤判授權與重複傳送。'
   ];
 
   const version = globalThis.camp168AppVersion;

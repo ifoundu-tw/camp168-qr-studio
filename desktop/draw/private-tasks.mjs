@@ -215,7 +215,7 @@ export function createPrivateTasks({login, store = createPrivateTaskStore(), gra
       row[key] = error.outcome === 'failed' ? 'failed' : 'uncertain';
       row.error = safeError(error,'傳送結果尚未確認，請到 Facebook 人工確認。');
       row.retryable = row[key] === 'failed';
-      if (error.auth || error.limited) { task.status = 'blocked'; task.lastError = row.error; }
+      if (error.auth || error.limited || error.routing) { task.status = 'blocked'; task.lastError = row.error; }
       synchronize(task,row); await persist(); return false;
     }
     row[key] = 'sent'; row[key === 'privateStatus' ? 'privateMessageId' : 'publicCommentId'] = typeof result?.id === 'string' ? result.id : '';
@@ -284,7 +284,7 @@ export function createPrivateTasks({login, store = createPrivateTaskStore(), gra
       }
     } catch (error) {
       task.lastError = fatal ? engineError : safeError(error,error.message?.startsWith('任務已達') || error.message?.includes('不完整名單') ? error.message : '留言檢查未完成，請稍後重試。');
-      if (error.auth || error.limited || task.lastError.includes('5,000')) task.status = 'blocked';
+      if (error.auth || error.limited || error.routing || task.lastError.includes('5,000')) task.status = 'blocked';
       if (!fatal) await persist();
     }
   }

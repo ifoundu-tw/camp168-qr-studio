@@ -414,6 +414,36 @@ try {
     await assert.rejects(limited.sendPrivate({pageId,commentId:'700001_1',text:'hello',credential:asset}),error => error.limited && error.outcome === 'failed');
   });
 
+  await test('conversation routing failures are definite, block the task and never become auth or public replies',async () => {
+    const message = '此對話目前由其他應用程式接管，請先完成對話交接後再重試。';
+    for (const [code,subcode] of [[10,2018300],[100,2534037]]) {
+      let attempts = 0;
+      const transport = createPrivateGraph({fetchImpl:async () => {
+        attempts++; return Response.json({error:{code,error_subcode:subcode,message:'untrusted '+token}},{status:400});
+      }});
+      await assert.rejects(transport.sendPrivate({pageId,commentId:'700001_1',text:'hello',credential:asset}),error => {
+        assert.equal(error.routing,true); assert.equal(error.auth,false); assert.equal(error.outcome,'failed');
+        assert.equal(error.message,message); assert.equal(error.code,code); assert.equal(error.subcode,subcode); return true;
+      });
+      const f = setup({comments:[comment('81'),comment('82')],graphOptions:{sendPrivate:transport.sendPrivate}});
+      const id = await draft(f,{includeExisting:true}); await f.engine.dispatch('start',{id});
+      const state = await drain(f.engine);
+      assert.equal(attempts,2); assert.equal(state.tasks[0].status,'blocked'); assert.equal(state.tasks[0].lastError,message);
+      const failed = state.tasks[0].comments.find(row=>row.id==='700001_81');
+      assert.equal(failed.privateStatus,'failed'); assert.equal(failed.publicStatus,'none'); assert.equal(failed.error,message);
+      assert.equal(state.tasks[0].comments.find(row=>row.id==='700001_82').privateStatus,'pending');
+      assert.equal(f.store.snapshot().tasks[0].status,'blocked'); assert.equal(f.calls.length,0);
+      await assert.rejects(f.engine.dispatch('check',{id}),/先啟動/); await drain(f.engine);
+      assert.equal(attempts,2,'Blocked routing failures must never retry automatically'); noSecrets(state);
+    }
+    for (const [code,subcode,auth] of [[10,999999,true],[100,999999,false],[190,2018300,true]]) {
+      const graph = createPrivateGraph({fetchImpl:async()=>Response.json({error:{code,error_subcode:subcode}},{status:400})});
+      await assert.rejects(graph.sendPrivate({pageId,commentId:'700001_1',text:'hello',credential:asset}),error=>{
+        assert.equal(error.routing,false); assert.equal(error.auth,auth); assert.equal(error.outcome,'failed'); return true;
+      });
+    }
+  });
+
   await test('Graph sends private text or attachment using comment ID, then public comment reply',async () => {
     const bodies = [];
     const graph = createPrivateGraph({fetchImpl:async (url,options) => {
