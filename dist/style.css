@@ -149,7 +149,7 @@ dialog{max-height:calc(100dvh - 24px);overflow:auto}
 
 .tool-switcher{display:none;flex:none}
 .version-links{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
-img.brand-mark{object-fit:contain;background:#fff;flex:none}
+img.brand-mark{object-fit:contain;background:transparent;flex:none}
 #openChanges,#openUpdate{min-height:0;padding:2px 6px;font-size:.75rem;line-height:1.4;color:#e1ebff;background:#08142a;border-color:#829cce;white-space:nowrap}
 #openUpdate:hover{background:#123479}
 #openUpdate:focus-visible{outline-color:white}

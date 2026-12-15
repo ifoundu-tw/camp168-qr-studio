@@ -6,6 +6,8 @@ let currentId;
 let timer;
 let revision=0;
 function render(view) {
+  $('platform').textContent=view.platform==='ig'?'Instagram':view.platform==='fb'?'Facebook':'FB／IG';
+  $('excluded-label').textContent=view.platform==='fb'?'排除粉專':'排除發文者';
   $('status').className=view.style || '';
   $('status').textContent=view.text;
   $('retry').hidden=!view.retry;
@@ -20,7 +22,8 @@ function render(view) {
   $('counts').hidden=!counts;
   $('page-name').textContent=counts?.name || '';
   if (counts) {
-    $('total').textContent=counts.count+' / '+(counts.expected ?? '？');
+    $('total-label').textContent=view.platform==='ig'?'已展開留言':'已讀取 / 總數';
+    $('total').textContent=view.platform==='ig'?String(counts.count):counts.count+' / '+(counts.expected ?? '？');
     $('excluded').textContent=counts.excluded;
     $('eligible').textContent=counts.count-counts.excluded;
   }

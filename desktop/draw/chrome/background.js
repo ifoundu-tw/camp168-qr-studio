@@ -32,13 +32,17 @@ chrome.alarms.get(alarmName, alarm => {
 });
 
 // Only accepted portraits for this job can be sent to the local tool.
-function avatarSource(raw) {
-  if (typeof raw !== 'string' || raw.length>4096 ||
-      !/^https:\/\/(?:[a-z0-9][a-z0-9-]*\.)+fbcdn\.net\/[^\\#\s]+$/i.test(raw)) return '';
+function avatarSource(raw,platform) {
+  if (typeof raw !== 'string' || raw.length>4096 || /[^\x21-\x7e]|[\\#]|\/\.{1,2}\//.test(raw)) return '';
+  // Check the original spelling too. URL parsing alone would remove an
+  // explicit default port or normalize an escaped host label.
+  const match=/^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:fbcdn\.net|cdninstagram\.com))\/(?:[\w.~-]+\/)*[\w.~-]+\.(?:jpe?g|png|webp|avif)(?:\?[^#]*)?$/i.exec(raw);
+  if (!match || match[1].length>253) return '';
   try {
     const url=new URL(raw);
     if (url.protocol!=='https:' || url.username || url.password || url.port || url.hash ||
-        !url.hostname.endsWith('.fbcdn.net') || !/\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname)) return '';
+        url.hostname!==match[1].toLowerCase() ||
+        !(url.hostname.endsWith('.fbcdn.net') || (platform==='ig' && url.hostname.endsWith('.cdninstagram.com')))) return '';
     return url.href;
   } catch { return ''; }
 }
@@ -75,7 +79,7 @@ async function thumbnail(url,signal) {
   } finally { image.close(); }
 }
 
-async function deliverPortraits(session, portraits) {
+async function deliverPortraits(session, portraits, platform) {
   const deadline=Date.now()+21000;
   let remaining=8*1024*1024;
   const cache=new Map();
@@ -91,7 +95,7 @@ async function deliverPortraits(session, portraits) {
       if (avatarJob!==session) return;
       const signal=AbortSignal.timeout(Math.max(1,Math.min(3200,deadline-Date.now())));
       const batch=await Promise.all(portraits.slice(start,start+6).map(async item=>{
-        const url=avatarSource(item?.url);
+        const url=avatarSource(item?.url,platform);
         if (!url || typeof item.id!=='string' || !/^\d{1,30}$/.test(item.id)) return null;
         if (!cache.has(url)) cache.set(url,thumbnail(url,signal).catch(()=>null));
         const data=await cache.get(url);
@@ -117,6 +121,10 @@ async function deliverPortraits(session, portraits) {
 }
 
 const service = 'camp168-facebook-v1';
+const igSchema = 'camp168-instagram-v1';
+const igOrigin = 'https://www.instagram.com';
+const igPath = /^\/(?:([A-Za-z0-9._]{1,30})\/)?((?:p|reel)\/[A-Za-z0-9_-]{1,64})\/?$/;
+const igAccount = /^[A-Za-z0-9._]{1,30}$/;
 const receiverHint = '請切回小工具「留言抽獎」→「免金鑰」，會自動接收。若已手動停止，請按「重新接收」。';
 const changed = '貼文已變更或網址不符，沒有送出。請確認貼文後按「重試」。';
 
@@ -125,10 +133,17 @@ async function currentPost() {
   if (!tab?.url || !Number.isInteger(tab.id)) return null;
   let u;
   try { u = new URL(tab.url); } catch { return null; }
-  if (u.origin !== 'https://www.facebook.com' || u.username || u.password ||
+  if (u.username || u.password) return null;
+  if (u.origin === igOrigin) {
+    const match=igPath.exec(u.pathname);
+    if (!match) return null;
+    return {platform:'ig', tabId:tab.id, windowId:tab.windowId, url:u.origin + u.pathname,
+      canonical:igOrigin+'/'+match[2]+'/', owner:match[1]?.toLowerCase()};
+  }
+  if (u.origin !== 'https://www.facebook.com' ||
       !/^\/[a-z\d][a-z\d._-]{0,99}\/posts\/(?:\d{1,30}|pfbid[a-z\d_-]{1,170})\/?$/i.test(u.pathname) ||
       /^\/(?:groups|me|login|logout|home|settings|messages|help|checkpoint|posts|photos?|watch|stories|reel|videos?|share|events|marketplace|notifications|friends|search|dialog|permalink|hashtag|[^/]+\.php)\//i.test(u.pathname)) return null;
-  return {tabId:tab.id, windowId:tab.windowId, url:u.origin + u.pathname};
+  return {platform:'fb', tabId:tab.id, windowId:tab.windowId, url:u.origin + u.pathname};
 }
 
 async function local(path, body, headers = {}) {
@@ -142,13 +157,20 @@ async function local(path, body, headers = {}) {
 
 // Match every timestamp to one canonical post. Re-check the selected
 // document after the local status request, immediately before delivery.
-function checkLinks(data) {
+function checkLinks(data,post) {
   const source = data.postUrl;
-  if (typeof source !== 'string' || !/^https:\/\/www\.facebook\.com\/[a-z0-9][a-z0-9._-]{0,99}\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.test(source)) return false;
+  const ig=post.platform==='ig';
+  if (ig) {
+    if (source!==post.canonical || typeof data.pageName!=='string' || !igAccount.test(data.pageName) ||
+        (post.owner && data.pageName.toLowerCase()!==post.owner)) return false;
+  } else if (typeof source !== 'string' || !/^https:\/\/www\.facebook\.com\/[a-z0-9][a-z0-9._-]{0,99}\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.test(source)) return false;
   const ids = new Set();
   for (const row of data.comments) {
     if (!row || typeof row.id !== 'string' || !/^\d{1,30}$/.test(row.id) || ids.has(row.id) ||
-        row.commentUrl !== source + '?comment_id=' + row.id) return false;
+        row.commentUrl !== (ig ? source + 'c/' + row.id + '/' : source + '?comment_id=' + row.id)) return false;
+    if (ig && (typeof row.name!=='string' || !igAccount.test(row.name) ||
+        row.profileUrl !== igOrigin+'/'+row.name.toLowerCase()+'/' ||
+        row.byPage !== (row.name.toLowerCase()===data.pageName.toLowerCase()))) return false;
     ids.add(row.id);
   }
   return true;
@@ -199,7 +221,8 @@ function stop(job,message,retry=false) {
 
 async function read(job) {
   const {post}=job;
-  const [script]=await chrome.scripting.executeScript({target:{tabId:post.tabId},files:['reader.js']});
+  const file=post.platform==='ig'?'ig-reader.js':'reader.js';
+  const [script]=await chrome.scripting.executeScript({target:{tabId:post.tabId},files:[file]});
   if (job.stopped || !script?.documentId) return;
   post.documentId=script.documentId;
   job.view.reading=true;
@@ -239,6 +262,10 @@ async function send(job,data,body,portraits) {
   try {
     const receiver=await local('/status','{}',{'X-Camp168':'check/'+chrome.runtime.getManifest().version});
     if (receiver?.service!==service || receiver.state!=='waiting') throw new Error();
+    if ((receiver.platform ?? 'fb')!==job.post.platform) {
+      if (!job.stopped) show(job,'請在小工具切到「'+(job.post.platform==='ig'?'Instagram':'Facebook')+'」的「免金鑰」，再點一次插件。','error');
+      return;
+    }
   } catch { if (!job.stopped) show(job,receiverHint,'error'); return; }
   if (job.stopped || job!==current) return;
   const confirmed=await stillCurrent(job.post,data);
@@ -259,14 +286,15 @@ async function send(job,data,body,portraits) {
     return show(job,'已送達。請回到小工具核對名單。','success');
   show(job,'名單已送達，頭像會在背景分批傳送。','success');
   const session=avatarJob=result.avatarSession;
-  try { await deliverPortraits(session,portraits); }
+  try { await deliverPortraits(session,portraits,job.post.platform); }
   catch { /* A missing image cannot invalidate an accepted roster. */ }
   finally { if (avatarJob===session) avatarJob=''; }
 }
 
 async function receivePost(job) {
   const post=job.post;
-  if (!post) return urlError(job,'請在 www.facebook.com 開啟粉專的單篇貼文，再按「重試」。');
+  if (!post) return urlError(job,'請在 www.facebook.com 或 www.instagram.com 開啟單篇貼文，再按「重試」。');
+  const ig=post.platform==='ig';
   show(job,'正在讀取留言…');
   let snapshot;
   try { snapshot=await read(job); }
@@ -278,22 +306,23 @@ async function receivePost(job) {
     return show(job,snapshot.error,'error');
   }
   const {data}=snapshot;
-  if (data?.schema!==service || !Array.isArray(data.comments)) throw new Error();
+  if (data?.schema!==(ig?igSchema:service) || !Array.isArray(data.comments)) throw new Error();
   const count=data.comments.length;
-  if (!checkLinks(data)) return urlError(job,'留言連結與貼文網址不符，沒有送出。請確認貼文後按「重試」。');
+  if (!checkLinks(data,post)) return urlError(job,'留言連結與貼文網址不符，沒有送出。請確認貼文後按「重試」。');
   const excluded=data.comments.filter(row=>row.byPage).length;
   job.view.counts={name:data.pageName||new URL(post.url).pathname.split('/')[1],count,excluded,expected:data.expected};
+  if (ig && data.completion!=='exhausted') return show(job,'Instagram 留言尚未展開完畢，沒有送出。','error');
   if (!Number.isSafeInteger(data.expected) || count!==data.expected)
     return show(job,'無法核對完整留言筆數，沒有送出。','error');
-  if (excluded===count) return show(job,'排除粉專後，這篇貼文沒有可抽的留言。','error');
+  if (excluded===count) return show(job,'排除'+(ig?'發文者':'粉專')+'後，這篇貼文沒有可抽的留言。','error');
   // Keep signed CDN links entirely inside the extension. One photo per
   // canonical profile, linked by an exact comment id, never a display name.
   const profiles = new Map();
-  const owner = new URL(data.postUrl).pathname.split('/')[1].toLowerCase();
+  const owner = (ig ? data.pageName : new URL(data.postUrl).pathname.split('/')[1]).toLowerCase();
   let urlBytes = 0;
   const comments = data.comments.map(({avatarUrl,...row}) => {
     const match = /^https:\/\/www\.facebook\.com\/(?:profile\.php\?id=(\d{1,30})|([a-z0-9][a-z0-9._-]{0,99})\/?)$/i.exec(row.profileUrl);
-    const profile = (match?.[1] || match?.[2] || '').toLowerCase();
+    const profile = (ig ? row.name : match?.[1] || match?.[2] || '').toLowerCase();
     if (!row.byPage && profile !== owner && typeof avatarUrl === 'string' && avatarUrl.length <= 4096 &&
         profile && !profiles.has(profile) && urlBytes + avatarUrl.length <= 4*1024*1024) {
       profiles.set(profile,{id:row.id,url:avatarUrl});
@@ -316,9 +345,9 @@ async function openPopup() {
   if (same && !previous.stopped && (previous.running || previous.attempted))
     return viewOf(previous);
   if (previous?.running && !same) stop(previous,changed,true);
-  const job=current={id:++serial,post,running:true,view:{text:'正在核對貼文網址…'}};
+  const job=current={id:++serial,post,running:true,view:{platform:post?.platform,text:'正在核對貼文網址…'}};
   receivePost(job).catch(()=>{
-    if (!job.stopped) show(job,'無法讀取這篇貼文，沒有送出。請確認已登入 Facebook。','error');
+    if (!job.stopped) show(job,'無法讀取這篇貼文，沒有送出。請確認已登入 '+(post?.platform==='ig'?'Instagram':'Facebook')+'。','error');
   }).finally(()=>{ job.running=false; });
   return viewOf(job);
 }
@@ -347,7 +376,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     const {loaded,expected,phase}=message;
     if (typeof phase==='string' && Number.isInteger(loaded)) {
       job.view.progress={loaded,expected};
-      show(job,phase+' · '+loaded+' / '+(expected||'？')+' 則。請保留貼文分頁，不用自己捲動。');
+      const total=job.post.platform==='ig'?'':' / '+(expected||'？');
+      show(job,phase+' · '+loaded+total+' 則。請保留貼文分頁，不用自己捲動。');
     }
     reply({ok:true});
     return;

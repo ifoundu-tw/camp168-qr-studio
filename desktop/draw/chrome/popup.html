@@ -2,17 +2,17 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <title>Facebook 留言抽獎</title>
+  <title>FB／IG 留言抽獎</title>
   <link rel="stylesheet" href="popup.css">
   <script defer src="popup.js"></script>
 </head>
 <body>
 <main>
-  <h1>Facebook 留言抽獎 <small id="version">v2026.12.15.7</small></h1>
+  <h1><span id="platform">FB／IG</span> 留言抽獎 <small id="version">v2026.12.15.9</small></h1>
   <p id="page-name" dir="auto"></p>
   <dl id="counts" hidden>
-    <div><dt>已讀取 / 總數</dt><dd id="total"></dd></div>
-    <div><dt>排除粉專</dt><dd id="excluded"></dd></div>
+    <div><dt id="total-label">已讀取 / 總數</dt><dd id="total"></dd></div>
+    <div><dt id="excluded-label">排除發文者</dt><dd id="excluded"></dd></div>
     <div><dt>可抽留言</dt><dd id="eligible"></dd></div>
   </dl>
   <progress id="progress" aria-label="留言讀取進度"></progress>

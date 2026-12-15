@@ -6,6 +6,8 @@ const host = '127.0.0.1';
 const port = 18789;
 const origin = 'chrome-extension://kmlgmoalmegfgfnloenibbofeihofmgj';
 const schema = 'camp168-facebook-v1';
+const instagramSchema = 'camp168-instagram-v1';
+const instagramUser = /^(?!\.{1,2}$)[a-zA-Z0-9._]{1,30}$/;
 const lifetime = 150_000;
 const extensionFreshness = 70_000;
 const maxBytes = 8 * 1024 * 1024;
@@ -17,8 +19,10 @@ const jpegEnd = Buffer.from([0xff,0xd9]);
 
 // Keep only the expected wire format in memory. The draw UI separately
 // checks the post, profile URLs, comment IDs and completeness before import.
-function validRoster(value) {
-  return value?.schema === schema && Object.keys(value).length === 5 &&
+function validRoster(value,platform) {
+  const instagram=platform==='ig';
+  const valid=value?.schema === (instagram ? instagramSchema : schema) &&
+    Object.keys(value).length === (instagram ? 6 : 5) &&
     typeof value.postUrl === 'string' && typeof value.pageName === 'string' &&
     (value.expected === null || (Number.isInteger(value.expected) && value.expected > 0 && value.expected <= 20000)) &&
     Array.isArray(value.comments) && value.comments.length > 0 && value.comments.length <= 20000 &&
@@ -28,6 +32,19 @@ function validRoster(value) {
       (Object.hasOwn(row,'tagCount')
         ? Object.keys(row).length === 7 && Number.isInteger(row.tagCount) && row.tagCount >= 0 && row.tagCount <= 20000
         : Object.keys(row).length === 6));
+  if (!valid || !instagram) return valid;
+  if (value.completion!=='exhausted' ||
+      !/^https:\/\/www\.instagram\.com\/(?:p|reel)\/[A-Za-z0-9_-]{1,64}\/$/.test(value.postUrl) ||
+      !instagramUser.test(value.pageName) || value.expected!==value.comments.length) return false;
+  const ids=new Set();
+  for (const row of value.comments) {
+    if (ids.has(row.id) || !instagramUser.test(row.name) || row.text.length>65536 ||
+        !Object.hasOwn(row,'tagCount') || (row.name.toLowerCase()===value.pageName.toLowerCase() && !row.byPage) ||
+        row.profileUrl!=='https://www.instagram.com/'+row.name.toLowerCase()+'/' ||
+        row.commentUrl!==value.postUrl+'c/'+row.id+'/') return false;
+    ids.add(row.id);
+  }
+  return true;
 }
 
 function validAvatar(data) {
@@ -60,6 +77,11 @@ function validAvatar(data) {
 
 function avatarProfiles(roster) {
   const profiles = new Map();
+  // IG identity and the per-comment permalink have already been checked.
+  if (roster.schema===instagramSchema) {
+    for (const row of roster.comments) if (!row.byPage) profiles.set(row.id,row.name.toLowerCase());
+    return profiles;
+  }
   const owner = /^https:\/\/www\.facebook\.com\/([a-z0-9][a-z0-9._-]{0,99})\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.exec(roster.postUrl)?.[1].toLowerCase();
   if (!owner || roster.expected !== roster.comments.length) return profiles;
   for (const row of roster.comments) {
@@ -176,15 +198,16 @@ function receive(req, res, session) {
         if (body !== '' && body !== '{}') return reply(400);
         session.extensionVersion = probe[1] || 'legacy';
         session.extensionUntil = Date.now() + extensionFreshness;
-        return reply(200,{service:schema,state:'waiting'});
+        return reply(200,{service:schema,state:'waiting',...(session.platform==='ig'?{platform:'ig'}:{})});
       }
       roster = JSON.parse(body);
       if (batch) return acceptAvatars(roster,session,reply);
-      if (!validRoster(roster)) return reply(400);
+      if (!validRoster(roster,session.platform)) return reply(400);
     } catch { return reply(400); }
     session.state = 'ready';
     session.payload = roster;
     session.transfer = {
+      ...(session.platform==='ig' ? {platform:'ig'} : {}),
       startedAt:new Date().toISOString(),comments:roster.comments.length,
       participants:roster.comments.filter(row=>!row.byPage).length,
       avatarsRequested:withAvatars,received:0,complete:!withAvatars
@@ -226,11 +249,12 @@ export function createReceiver() {
     }
     return {state:'idle'};
   }
-  async function start() {
-    if (current?.state === 'waiting') return {state:'waiting'};
+  async function start(platform='fb') {
+    if (platform!=='fb' && platform!=='ig') throw new Error('不支援的接收平台。');
+    if (current?.state === 'waiting' && current.platform===platform) return {state:'waiting'};
     if (current) throw new Error('已有接收作業，請先完成或取消。');
     expired = false;
-    const session = current = {state:'starting'};
+    const session = current = {state:'starting',platform};
     const server = session.server = createServer({
       headersTimeout:5_000, requestTimeout:12_000, connectionsCheckingInterval:1_000, maxHeaderSize:8192
     }, (req,res) => receive(req,res,session));

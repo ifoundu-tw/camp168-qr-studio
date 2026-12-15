@@ -41,7 +41,7 @@ public sealed class StudioPackageReader
         if (module.GetName().Name!="Studio.Runtime" || module.GetName().Version!=image.GetName().Version)
             throw new InvalidDataException();
         foreach (string name in new[]{"ui/index.html","ui/app.js","ui/studio-hot.js","draw.index.html",
-            "draw.manifest.json","draw.reader.js","draw.background.js","draw.popup.js","draw.popup.html","draw.popup.css"})
+            "draw.manifest.json","draw.reader.js","draw.ig-reader.js","draw.background.js","draw.popup.js","draw.popup.html","draw.popup.css"})
             if (module.GetManifestResourceInfo(name)==null) throw new InvalidDataException();
         domain.SetData("identity",profile.Substring(0,split));
         domain.SetData("runtime",runtime);

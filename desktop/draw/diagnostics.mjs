@@ -39,6 +39,7 @@ function avatarTransferSummary(value) {
       value.participants > value.comments || value.received > value.participants) return null;
   const result = {startedAt:value.startedAt,comments:value.comments,participants:value.participants,
     avatarsRequested:value.avatarsRequested,received:value.received,complete:value.complete};
+  if (value.platform==='ig') result.platform='ig';
   const stats=value.stats;
   if (stats && ['submitted','loaded','failed','sent'].every(key =>
       Number.isInteger(stats[key]) && stats[key] >= 0 && stats[key] <= 20000) &&

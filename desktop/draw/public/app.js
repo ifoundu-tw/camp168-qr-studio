@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const labels = {fb: 'Facebook', ig: 'Instagram'};
 const state = {fb: newActivity('comment'), ig: newActivity('account')};
-const methods = {fb:'free', ig:'key'};
+const methods = {fb:'free', ig:'free'};
 const tokens = new Map();
 let authorizedAssets = [];
 let loginStatus = 'idle';
@@ -26,7 +26,7 @@ const portraitLabels = new WeakMap();
 
 function portraitViewCounts() {
   const activity = active();
-  if (platform !== 'fb' || !activity.source?.chrome) return '0,0,0';
+  if (!activity.source?.chrome) return '0,0,0';
   const participants = new Set(activity.comments.filter(row=>!row.byPage && row.account).map(row=>row.account)).size;
   const received = portraitBooks.get(activity.source)?.size || 0;
   const rendered = document.querySelectorAll('#rows canvas.portrait,#candidate-name canvas.portrait,#winner-list canvas.portrait,#award-page:not([hidden]) canvas.portrait').length;
@@ -38,7 +38,7 @@ function newActivity(entryMode) {
 }
 
 const active = () => state[platform];
-const chromeMode = () => platform === 'fb' && methods.fb === 'free';
+const chromeMode = () => methods[platform] === 'free';
 // A verified Chrome roster, or a draw started in this view after verification,
 // stays usable when the one-shot receiver closes. Merely having entries (e.g.
 // a demo or a roster imported with an access token) is not verification.
@@ -67,10 +67,10 @@ function mentions(text, author) {
 }
 
 function tagTotal(row) {
-  if (platform === 'ig') return mentions(row.text, row.name || '').size;
   // Chrome has already combined profile identities and literal handles.
   // Reparsing the displayed @names here would merge namesakes.
   if (Number.isInteger(row.tagCount)) return row.tagCount;
+  if (platform === 'ig') return mentions(row.text, row.name || '').size;
   const normalize = text => text.normalize('NFKC').trim().toLowerCase();
   const own = new Set([normalize(row.name || ''),normalize((row.account || '').replace(/^fb:/,''))]);
   const tags = new Set();
@@ -99,7 +99,7 @@ function qualified(activity) {
   const seenAccounts = new Set();
   const entries = [];
   for (const [index, comment] of activity.comments.entries()) {
-    if (platform === 'fb' && comment.byPage) continue;
+    if (comment.byPage) continue;
     if (!byComment && (!comment.account || seenAccounts.has(comment.account))) continue;
     if (requiresPhrase && !comment.text.includes(phrase)) continue;
     const tagCount = tagTotal(comment);
@@ -135,6 +135,12 @@ function safeLink(value) {
 }
 
 const commentIdPattern = /^(?:\d+_)?(\d+)$/;
+const instagramUser = /^(?!\.{1,2}$)[a-zA-Z0-9._]{1,30}$/;
+const instagramPost = /^https:\/\/www\.instagram\.com\/(?:p|reel)\/[A-Za-z0-9_-]{1,64}\/$/;
+function instagramProfile(value,name) {
+  return typeof name==='string' && instagramUser.test(name) &&
+    value==='https://www.instagram.com/'+name.toLowerCase()+'/' ? value : '';
+}
 
 function facebookCommentBase(postLink) {
   if (!postLink) return null;
@@ -159,13 +165,19 @@ function facebookCommentLink(postLink, id) {
 }
 
 function providedCommentLink(row) {
-  if (platform !== 'fb' || !row.commentLink) return '';
+  if (!row.commentLink) return '';
+  if (platform==='ig') {
+    const source=active().source;
+    return source?.chrome && instagramPost.test(source.link) && /^\d{1,30}$/.test(row.commentId) &&
+      row.commentLink===source.link+'c/'+row.commentId+'/' ? row.commentLink : '';
+  }
   const link = safeLink(row.commentLink);
   return link && /^(?:(?:www|m|web)\.)?facebook\.com$/.test(new URL(link).hostname) ? link : '';
 }
 
 function authorProfileLink(row) {
-  if (platform !== 'fb' || active().source?.chrome !== true || !row.name || typeof row.profileUrl !== 'string') return '';
+  if (active().source?.chrome !== true || !row.name || typeof row.profileUrl !== 'string') return '';
+  if (platform==='ig') return instagramProfile(row.profileUrl,row.name);
   return checkedProfile(row.profileUrl);
 }
 
@@ -181,14 +193,14 @@ function checkedProfile(value) {
 }
 
 function originalLink(row) {
-  if (platform !== 'fb') return '';
+  if (platform === 'ig') return providedCommentLink(row);
   return providedCommentLink(row) || facebookCommentLink(active().source?.link, row.commentId);
 }
 
 function linkSource(row) {
   if (!originalLink(row)) return '未取得原留言連結';
   if (!providedCommentLink(row)) return '依留言 ID 組成，需核對';
-  return active().source?.chrome ? 'Facebook（Chrome）' : 'Facebook';
+  return labels[platform] + (active().source?.chrome ? '（Chrome）' : '');
 }
 
 function showCandidateLink(row) {
@@ -198,7 +210,7 @@ function showCandidateLink(row) {
   anchor.hidden = !link;
   if (link) {
     anchor.href = link;
-    anchor.textContent = providedCommentLink(row) ? '在 Facebook 開啟這則留言' : '以留言 ID 嘗試定位原留言';
+    anchor.textContent = providedCommentLink(row) ? '在 ' + labels[platform] + ' 開啟這則留言' : '以留言 ID 嘗試定位原留言';
   } else anchor.removeAttribute('href');
 }
 
@@ -273,8 +285,8 @@ function nameLabel(row) {
     label.href = link;
     label.target = '_blank';
     label.rel = 'noopener noreferrer';
-    label.title = profile ? '在 Facebook 開啟留言者的個人檔案' : '在 Facebook 開啟這則原留言';
-    label.setAttribute('aria-label', row.name + (profile ? '，在 Facebook 開啟個人檔案' : '，在 Facebook 開啟原留言'));
+    label.title = '在 ' + labels[platform] + (profile ? ' 開啟留言者的個人檔案' : ' 開啟這則原留言');
+    label.setAttribute('aria-label', displayName(row) + '，在 ' + labels[platform] + (profile ? ' 開啟個人檔案' : ' 開啟原留言'));
   } else if (platform === 'fb' && !row.name) label.className = 'missing';
   showPortrait(label,row);
   return label;
@@ -354,7 +366,6 @@ function renderMethod() {
   $('chrome-setup').hidden = !free || chromeCheck === 'connected' || chromeCheck === 'received' ||
     (locked && Boolean(active().draw));
   if (locked && active().draw) showProbe('請回到「金鑰」繼續核對這次抽獎。');
-  $('method-free').hidden = platform !== 'fb';
   $('method-free').setAttribute('aria-pressed', String(free));
   $('method-key').setAttribute('aria-pressed', String(!free));
   $('free-panel').hidden = !free;
@@ -364,7 +375,7 @@ function renderMethod() {
 }
 
 function selectMethod(method) {
-  if (busy || loginBusy || platform !== 'fb' || method === methods[platform]) return;
+  if (busy || loginBusy || method === methods[platform]) return;
   methods[platform] = method;
   say('');
   render();
@@ -383,7 +394,7 @@ function render() {
   const want = Number(activity.quantity);
   const invalidMentions = minimumMentions(activity) === null;
   const unknown = activity.comments.filter(row => !row.account).length;
-  const excludedPage = platform === 'fb' ? activity.comments.filter(row => row.byPage).length : 0;
+  const excludedPage = activity.comments.filter(row => row.byPage).length;
   $('meta-cancel').hidden = !tokens.size && !['waiting','connecting','ready','no-accounts'].includes(loginStatus);
   $('fb').setAttribute('aria-pressed', String(platform === 'fb'));
   $('ig').setAttribute('aria-pressed', String(platform === 'ig'));
@@ -417,7 +428,7 @@ function render() {
   $('eligible-label').textContent = byComment ? '可抽選的留言' : '符合條件的帳號';
   $('unknown').textContent = unknown;
   $('excluded-page').hidden = excludedPage === 0;
-  $('excluded-page').textContent = excludedPage ? '已排除粉專自己留下的 ' + excludedPage + ' 則留言。' : '';
+  $('excluded-page').textContent = excludedPage ? '已排除' + (platform === 'ig' ? '發文帳號' : '粉專') + '自己留下的 ' + excludedPage + ' 則留言。' : '';
   const missing = entries.filter(row => !row.name).length;
   $('name-help').hidden = platform !== 'fb' || !eligible;
   $('name-help').classList.toggle('ok', !missing);
@@ -439,10 +450,10 @@ function render() {
   const link = safeLink(activity.source?.link);
   $('post-link').hidden = !link;
   $('post-link').href = link || '#';
-  $('chrome-import').hidden = platform !== 'fb';
+  $('chrome-import').hidden = !chromeMode();
   $('chrome-start').hidden = receiving || Boolean(avatarTransfer) || (locked && chromeCheck !== 'error');
   for (const id of ['chrome-start','chrome-setup-start']) {
-    $(id).disabled = busy || Boolean(draw) || platform !== 'fb';
+    $(id).disabled = busy || Boolean(draw) || !chromeMode();
   }
   for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
     $(id).disabled = busy || (locked && id !== 'fb' && id !== 'ig') ||
@@ -466,7 +477,7 @@ function render() {
   $('undo').hidden = !manual;
   $('undo').disabled = !manual || !draw || !entries.some(row => row.status !== 'pending');
   $('export').textContent = manual ? '匯出候選與核對結果' : '匯出抽獎結果';
-  const preview = !locked && !draw && platform === 'fb' && eligible > 0;
+  const preview = !locked && !draw && (platform === 'fb' || activity.source?.chrome) && eligible > 0;
   $('export-preview').hidden = !preview;
   $('table').hidden = locked || (!draw && !preview);
   $('review-title').textContent = preview ? '抽獎名單預覽' : manual ? '候選人與資格核對' : '抽獎結果';
@@ -552,7 +563,11 @@ function refreshPosts() {
 
 function selectPlatform(next) {
   if (platform === next) return;
+  stopReceiver();
   platform = next;
+  chromeCheck=active().source?.chrome ? 'received' : 'checking';
+  chromeStatus();
+  showProbe('');
   $('token').value = '';
   $('post-url').value = '';
   $('access').open = false;
@@ -763,7 +778,36 @@ function chromeStatus(text = '', error = false) {
   $('chrome-status').classList.toggle('error', error);
 }
 
+function instagramRoster(data) {
+  const invalid=()=>{ throw new Error('Instagram 帳號或留言連結無法配對。請重新開啟同一篇貼文。'); };
+  if (data?.schema!=='camp168-instagram-v1' || Object.keys(data).length!==6 ||
+      typeof data.postUrl!=='string' || !instagramPost.test(data.postUrl) ||
+      typeof data.pageName!=='string' || !instagramUser.test(data.pageName) ||
+      !Array.isArray(data.comments)) invalid();
+  // Instagram can display a Facebook comment total on cross-posted media.
+  // Only a completed Instagram expansion establishes the snapshot here.
+  if (data.completion!=='exhausted' || data.expected!==data.comments.length ||
+      data.expected<1 || data.expected>20000)
+    throw new Error('Instagram 留言尚未完整展開，已保留原名單。請重新讀取。');
+  const owner=data.pageName.toLowerCase();
+  const ids=new Map();
+  const comments=data.comments.map(row=>{
+    if (typeof row?.id!=='string' || !/^\d{1,30}$/.test(row.id) || ids.has(row.id) ||
+        Object.keys(row).length!==7 || typeof row.text!=='string' || row.text.length>65536 ||
+        typeof row.byPage!=='boolean' || !Number.isInteger(row.tagCount) || row.tagCount<0 || row.tagCount>20000 ||
+        !instagramProfile(row.profileUrl,row.name) || row.commentUrl!==data.postUrl+'c/'+row.id+'/') invalid();
+    const key=row.name.toLowerCase();
+    if (key===owner && !row.byPage) invalid();
+    const comment={name:row.name,account:'ig:'+key,text:row.text,byPage:row.byPage,tagCount:row.tagCount,
+      profileUrl:row.profileUrl,commentId:row.id,commentLink:row.commentUrl};
+    ids.set(row.id,comment);
+    return comment;
+  });
+  return {comments,ids,title:'@'+data.pageName,link:data.postUrl};
+}
+
 function chromeRoster(data) {
+  if (platform==='ig') return instagramRoster(data);
   const invalid = () => { throw new Error('姓名、個人檔案或留言編號無法配對。請重新開啟同一篇 Facebook 貼文。'); };
   if (data?.schema !== 'camp168-facebook-v1' || !Array.isArray(data.comments) ||
       typeof data.pageName !== 'string' || data.pageName.length > 200 ||
@@ -816,7 +860,7 @@ function pairedText(original, match) {
 
 function useChromePost(data) {
   const activity = active();
-  if (platform !== 'fb' || activity.draw) throw new Error('請先切回 Facebook 並清除抽獎結果。');
+  if (!chromeMode() || activity.draw) throw new Error('請先切回免金鑰並清除抽獎結果。');
   const incoming = chromeRoster(data);
   let comments = incoming.comments;
   let paired = false;
@@ -851,11 +895,13 @@ function useChromePost(data) {
   if (excluded === comments.length) throw new Error('沒有可抽選的客戶留言，已保留原名單。');
   const eligible = comments.length - excluded;
   activity.comments = comments;
-  activity.source = {chrome:true, title:'Facebook · ' + incoming.title + (paired ? '（金鑰與 Chrome 已核對）' : '（Chrome）'), link:incoming.link};
+  activity.source = {chrome:true, title:labels[platform]+' · '+incoming.title+(paired ? '（金鑰與 Chrome 已核對）' : '（Chrome）'), link:incoming.link};
   activity.page = 0;
   $('chrome-setup').open = false;
   say('');
-  chromeStatus('已核對 ' + comments.length + ' 則，排除粉專 ' + excluded + ' 則。' + eligible + ' 則客戶留言都有姓名、個人檔案和原留言連結。');
+  chromeStatus(platform==='ig'
+    ? 'Instagram 留言已展開到底，已讀取 '+comments.length+' 則，排除發文帳號 '+excluded+' 則。每個符合條件的帳號可抽一次。'
+    : '已核對 ' + comments.length + ' 則，排除粉專 ' + excluded + ' 則。' + eligible + ' 則客戶留言都有姓名、個人檔案和原留言連結。');
   return activity.source;
 }
 
@@ -863,7 +909,8 @@ function useChromePost(data) {
 let drawTabActive = window.parent === window;
 let receiverQueue = Promise.resolve();
 function receiverCall(action) {
-  const next = receiverQueue.then(() => localRequest('/chrome/' + action));
+  const body=action==='start' && platform==='ig' ? {platform:'ig'} : {};
+  const next = receiverQueue.then(() => localRequest('/chrome/' + action,body));
   receiverQueue = next.catch(() => {});
   return next;
 }
@@ -872,10 +919,10 @@ function showProbe(text, connected = false) {
   $('chrome-probe').classList.toggle('connected', connected);
 }
 function canReceive() {
-  return drawTabActive && platform === 'fb' && methods.fb === 'free' && !active().draw && !busy;
+  return drawTabActive && chromeMode() && !active().draw && !busy;
 }
 function syncReceiver() {
-  if (!chromeMode() || !drawTabActive) chromeCheck = state.fb.source?.chrome ? 'received' : 'checking';
+  if (!chromeMode() || !drawTabActive) chromeCheck = active().source?.chrome ? 'received' : 'checking';
   if (canReceive()) receiveChrome();
   else stopReceiver();
 }
@@ -988,13 +1035,13 @@ function receiveChrome() {
         const version = result.extensionVersion || 'unknown';
         if (result.extensionReady === true && connected !== version) {
           connected = version;
-          const legacy = version === 'legacy' || /^2026\.12\.15\.[1-6]$/.test(version);
+          const legacy = version === 'legacy' || /^2026\.12\.15\.[1-8]$/.test(version);
           chromeCheck = legacy ? 'legacy' : 'connected';
           const label = version === 'unknown' ? '' : ' v' + version;
-          showProbe(legacy ? '舊版插件已連線。請在 Chrome 的插件卡片按「重新載入」，更新至 2026.12.15.7。'
+          showProbe(legacy ? '舊版插件已連線。請在 Chrome 的插件卡片按「重新載入」，更新至 2026.12.15.9。'
             : 'Chrome 擴充功能' + label + ' 已連線，正在自動接收。',!legacy);
           chromeStatus(legacy ? '更新後，回到活動貼文點一次插件，就會自動讀取與傳送。'
-            : '在已登入 Facebook 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。');
+            : '在已登入 ' + labels[platform] + ' 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。');
           $('chrome-setup').open = legacy;
           render();
         } else if (connected && result.extensionReady !== true && action === 'poll') beginProbe();
@@ -1211,18 +1258,20 @@ function verdict(status) {
 
 function resultsCsv() {
   const {draw, source} = active();
-  const includeProfiles = platform === 'fb' && source?.chrome === true;
+  const includeProfiles = source?.chrome === true;
   const entries = draw?.rows ?? qualified(active());
   const complete = draw && entries.filter(row => row.status === 'pass').length === draw.want;
   const pending = entries.findIndex(row => row.status === 'pending');
   const rows = [['平台','活動貼文','順序',platform === 'fb' ? '姓名' : '帳號','符合條件的留言','核對結果']];
   if (platform === 'fb') rows[0].push('姓名來源','匯入序號','原留言連結','連結來源');
+  else if (includeProfiles) rows[0].push('原留言連結');
   if (includeProfiles) rows[0].push('個人檔案網址');
   rows[0].push('TAG 人數','最少 TAG 人數','按讚','分享');
   for (const [i, row] of entries.entries()) {
     const name = platform === 'fb' ? row.name || '' : displayName(row);
     const fields = [labels[platform], source.link || source.title, i + 1, name, row.text, draw ? statusLabel(row, complete, i === pending) : '尚未抽獎'];
     if (platform === 'fb') fields.push(nameSource(row), row.importNumber, originalLink(row), linkSource(row));
+    else if (includeProfiles) fields.push(originalLink(row));
     if (includeProfiles) fields.push(authorProfileLink(row));
     fields.push(row.tagCount,minimumMentions(active()),verification(active(),row,'like'),verification(active(),row,'share'));
     rows.push(fields);
@@ -1305,7 +1354,7 @@ $('undo').onclick = () => {
 $('prev').onclick = () => { active().page--; render(); };
 $('next').onclick = () => { active().page++; render(); };
 $('export').onclick = () => downloadText(platform + '-抽獎核對結果.csv', resultsCsv(), 'text/csv');
-$('export-preview').onclick = () => downloadText('FB-抽獎名單.csv', resultsCsv(), 'text/csv');
+$('export-preview').onclick = () => downloadText(platform.toUpperCase()+'-抽獎名單.csv', resultsCsv(), 'text/csv');
 $('save-report').onclick = () => {
   const report = authorReport(active().source?.authorStats);
   if (report) downloadText('FB-姓名匯入檢查.txt', report, 'text/plain');

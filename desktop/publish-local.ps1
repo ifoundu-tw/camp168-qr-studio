@@ -90,7 +90,7 @@ function Get-StudioPublishHash([string]$Native) {
     $paths=@(Get-ChildItem -LiteralPath $dist -File -Recurse | Select-Object -ExpandProperty FullName)
     foreach ($name in 'public/index.html','public/app.js','public/draw.css',
         'host.mjs','bridge.mjs','meta-login.mjs','worker.mjs','diagnostics.mjs','receiver.mjs',
-        'chrome/manifest.json','chrome/reader.js','chrome/popup.js','chrome/popup.html','chrome/popup.css','chrome/background.js') {
+        'chrome/manifest.json','chrome/reader.js','chrome/ig-reader.js','chrome/popup.js','chrome/popup.html','chrome/popup.css','chrome/background.js') {
         $paths += [IO.Path]::GetFullPath((Join-Path $draw $name))
     }
     [Array]::Sort($paths,[StringComparer]::Ordinal)
@@ -123,7 +123,7 @@ function Assert-StudioResources([string]$Path) {
             $required = @('studio.runtime.dll','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
                 'sdk.Microsoft.Web.WebView2.Core.dll','sdk.Microsoft.Web.WebView2.WinForms.dll','sdk.WebView2Loader.dll',
                 'sdk.LICENSE.txt','sdk.NOTICE.txt')
-            foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','manifest.json','reader.js','popup.html','popup.css','popup.js','background.js') {
+            foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js') {
                 $required += "draw.$module","draw.hash.$module"
             }
             foreach ($name in $required) {

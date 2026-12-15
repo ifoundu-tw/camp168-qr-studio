@@ -209,6 +209,7 @@ internal sealed partial class StudioForm : Form
     private bool initialized;
     private bool pluginChecked;
     private bool pluginReady;
+    private Icon shellIcon;
     private readonly TaskCompletionSource<bool> loaded = new TaskCompletionSource<bool>();
 
     public StudioForm()
@@ -444,6 +445,19 @@ internal sealed partial class StudioForm : Form
             }
             await view.CoreWebView2.ExecuteScriptAsync(script);
         } catch { /* Missing tabs leave the new view on its default tool. */ }
+        finally { UpdateShellIcon(); }
+    }
+
+    private void UpdateShellIcon()
+    {
+        var shell = Parent as Form;
+        if (shell == null || IsDisposed || Icon == null) return;
+        var replacement = (Icon)Icon.Clone();
+        try { shell.Icon = replacement; }
+        catch { replacement.Dispose(); return; }
+        var previous = shellIcon;
+        shellIcon = replacement;
+        if (previous != null) previous.Dispose();
     }
 
     protected override void Dispose(bool disposing)
@@ -456,6 +470,7 @@ internal sealed partial class StudioForm : Form
             if (splitCancellation != null) splitCancellation.Cancel();
             ClearConversionUpload();
             CloseDraw();
+            if (shellIcon != null) { shellIcon.Dispose(); shellIcon = null; }
             loaded.TrySetResult(false);
         }
         base.Dispose(disposing);

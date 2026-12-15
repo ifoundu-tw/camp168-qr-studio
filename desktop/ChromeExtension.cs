@@ -13,7 +13,7 @@ internal sealed class ChromeExtension
     private const string Manifest = "manifest.json";
     private const string Pending = ".camp168-manifest.pending";
     private static readonly string[] Files = {
-        "background.js","reader.js","popup.css","popup.js","popup.html",Manifest
+        "background.js","reader.js","ig-reader.js","popup.css","popup.js","popup.html",Manifest
     };
     private readonly Dictionary<string,byte[]> content = new Dictionary<string,byte[]>();
     private readonly Dictionary<string,string> hashes = new Dictionary<string,string>();

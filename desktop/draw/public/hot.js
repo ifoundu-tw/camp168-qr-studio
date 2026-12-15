@@ -12,7 +12,7 @@
     try {
       // Counts only. The CLI never receives page text, links, IDs or credentials.
       const count = selector => document.querySelectorAll('#rows ' + selector).length;
-      const view = platform === 'fb' && (active().source?.authorStats || active().source?.chrome)
+      const view = active().source?.chrome || (platform === 'fb' && active().source?.authorStats)
         ? [count('tr'),count('.person > .missing'),count('.person > a'),count('a.comment-link')].join(',')
         : '0,0,0,0';
       let portraits = '0,0,0';

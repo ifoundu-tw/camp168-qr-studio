@@ -36,7 +36,7 @@ for await (const line of lines) {
       } catch { result={status:200,data:{copied:false,folder:devFolder}}; }
     } else if (request.path === '/chrome/start') {
       try {
-        result = {status:200,data:await receiver.start()};
+        result = {status:200,data:await receiver.start(request.body?.platform)};
         if (legacySetup) result.data.legacySetup=true;
       }
       catch { result = {status:409,data:{error:'無法開啟接收。請先停止其他小工具視窗的接收，再重試。'}}; }

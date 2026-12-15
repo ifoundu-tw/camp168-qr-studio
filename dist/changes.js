@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-15T22:29:00+08:00');
+  const publishedAt = Date.parse('2026-12-15T23:04:00+08:00');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '修正頭像與同篇留言更新，抽獎及截圖可直接使用。'
+    '新增 IG 免金鑰留言抽獎，鱷魚圖示改為透明背景。'
   ];
 
   const version = globalThis.camp168AppVersion;
