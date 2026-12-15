@@ -208,6 +208,40 @@
     return {schema:'camp168-facebook-v1', postUrl:source.url, pageName:ownerName || pageName, expected, comments};
   };
 
+  // Re-read the visible comment links in the same isolated document. Facebook
+  // can render a numeric permalink for a post opened using a pfbid URL.
+  globalThis.confirmDrawPost = function confirmDrawPost(doc, url, source, total) {
+    const target = post(facebook(url));
+    if (!target || post(facebook(doc.location.href))?.url !== target.url) return false;
+    const scope = liveScope(doc,target);
+    if (!scope) return false;
+    try {
+      const current = globalThis.readDrawPost(scope,url);
+      if (current.postUrl !== source) return false;
+      if (current.expected !== total) return 'count';
+      const canonical = post(facebook(source));
+      if (!canonical) return false;
+      if (target.key === canonical.key) return true;
+      // No inference from page names alone. Require an independent post link
+      // inside this view, or document-level canonical metadata for this post.
+      if (number.test(target.key) === number.test(canonical.key)) return false;
+      const metadata = [...doc.querySelectorAll('link[rel="canonical"],meta[property="og:url"]')];
+      if (metadata.some(el => post(facebook(el.href || el.content))?.url === source)) return true;
+      const links = [...scope.querySelectorAll('a[href]')].filter(el => !el.closest(hidden) &&
+        !el.closest(rowSelector) && !facebook(el.href)?.searchParams.has('comment_id'));
+      if (links.some(el => post(facebook(el.href))?.url === target.url)) return true;
+      // Numeric aliases must also be tied to the current post in the dialog.
+      // FB encodes the numeric post key in the author's comment link.
+      return scope.matches?.('[role="dialog"]') === true && number.test(canonical.key) &&
+        links.some(el => el.closest('h1,h2,h3,[role="heading"]') &&
+          person(facebook(el.href))?.key === target.owner.toLowerCase()) &&
+        [...scope.querySelectorAll(rowSelector)].some(el => {
+          const pair = readRow(el);
+          return pair?.source.url === source && pair.author.post === canonical.key;
+        });
+    } catch { return false; }
+  };
+
   // Use the post in the active dialog. Facebook can keep another copy and
   // unrelated posts mounted in the feed while its dialog is open.
   function liveScope(doc, target) {
@@ -286,7 +320,7 @@
         throw new Error('貼文已變更，已停止讀取。');
       if (Date.now()-start >= timeoutMs || Date.now()-changedAt >= idleMs) {
         throw new Error('已讀 ' + rows.size + '／' + (expected ?? '？') +
-          ' 則，無法繼續載入。請確認仍在原貼文且登入有效，再按「重試」。筆數未齊不會傳送。');
+          ' 則，無法繼續載入。請確認仍在原貼文且登入有效，再開啟擴充功能。筆數未齊不會傳送。');
       }
     }
     while (true) {
@@ -307,7 +341,7 @@
       }
       if (snapshot.expected) {
         if (expected && expected !== snapshot.expected)
-          throw new Error('讀取期間留言總數有變動。請按「重試」重新核對。');
+          throw new Error('讀取期間留言總數有變動。已停止傳送，請重新確認貼文。');
         expected=snapshot.expected;
         if (expected>20000) throw new Error('這篇貼文超過 20,000 則上限。');
       }
@@ -318,7 +352,7 @@
         const prior=rows.get(row.id);
         if (prior && (prior.name!==row.name || prior.profileUrl!==row.profileUrl ||
             prior.byPage!==row.byPage || prior.tagCount!==row.tagCount || prior.text!==row.text))
-          throw new Error('同一則留言的姓名或內容已變更。請按「重試」重新核對。');
+          throw new Error('同一則留言的姓名或內容已變更。已停止傳送，請重新確認貼文。');
         rows.set(row.id,row);
       }
       if (previousCount!==rows.size) {
@@ -331,7 +365,7 @@
         return {...latest,expected,comments:[...rows.values()]};
       }
       if (rows.size>20000 || (expected && rows.size>expected))
-        throw new Error('已讀筆數超過貼文總數。請按「重試」重新核對。');
+        throw new Error('已讀筆數超過貼文總數。已停止傳送，請重新確認貼文。');
       const controls = buttons(scope);
       if (!filterChecked) {
         filterChecked=true;

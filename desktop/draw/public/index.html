@@ -18,7 +18,7 @@
 <div id="free-panel" role="group" aria-labelledby="method-free">
 <div id="chrome-import">
 <h3>用 Chrome 自動讀取留言</h3>
-<p class="sub">請在已登入 Facebook 的 Chrome 開啟活動貼文，點「留言抽獎」擴充功能。讀取完成後，確認筆數並傳送到小工具。</p>
+<p class="sub">在已登入 Facebook 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。小工具會自動讀取、核對網址與筆數，接著匯入名單。</p>
 <p id="chrome-probe" class="sub" role="status" aria-live="polite">正在檢查 Chrome 擴充功能…</p>
 <div class="actions">
 <button id="chrome-start" class="primary" type="button" hidden>重新接收</button>
@@ -37,7 +37,7 @@
 </ol>
 <p id="chrome-install-status" class="sub" role="status"></p>
 <button id="chrome-folder" type="button" class="mini">開啟擴充功能資料夾</button>
-<p>請只處理有權使用的資料。確認筆數後再傳送至本機。</p>
+<p>請只處理有權使用的資料。擴充功能會把核對完成的留言送到這台電腦。</p>
 </details>
 </div>
 </div>
@@ -114,12 +114,71 @@
 </div>
 <p class="sub" id="review-help" role="status"></p>
 <div class="actions"><button id="pass" class="primary">確認得獎</button><button id="fail">依序遞補</button></div></div>
-<section id="winner-section" class="winners" hidden><h3 id="winner-title">得獎名單</h3><ol id="winner-list"></ol></section>
+<section id="winner-section" class="winners" hidden>
+<div class="bar"><h3 id="winner-title">得獎名單</h3><button type="button" id="show-winners" class="primary" aria-controls="award-page">查看中獎名單</button></div>
+<ol id="winner-list"></ol>
+</section>
 <div id="review-actions" class="actions" hidden><button id="undo">撤回上一次核對</button><button id="export">匯出候選與核對結果</button><button id="reset">清除抽獎結果</button></div>
 <div id="table" class="table-wrap" hidden><table><thead><tr><th scope="col">順序</th><th id="name-column" scope="col">姓名</th><th scope="col">符合條件的留言</th><th scope="col">狀態</th></tr></thead><tbody id="rows"></tbody></table><div class="actions" id="pager" hidden><button id="prev">上一頁</button><span id="page" class="sub"></span><button id="next">下一頁</button></div></div>
 </section>
 </div>
 </main>
+<section id="award-page" aria-labelledby="award-title" hidden>
+  <article id="award-card">
+    <svg class="award-streamers" viewBox="0 0 260 132" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="award-gold" x1="0" y1="1" x2="1" y2="0">
+          <stop stop-color="#aa7223"/><stop offset=".55" stop-color="#f7d88e"/><stop offset="1" stop-color="#cd9137"/>
+        </linearGradient>
+        <path id="award-star" d="M0-13Q1-1 10 0Q1 1 0 13Q-1 1-10 0Q-1-1 0-13Z"/>
+      </defs>
+      <path fill="#ac742b" d="M85 20C35 36 92 61 56 76L48 69C83 59 24 37 77 15Z"/>
+      <path fill="url(#award-gold)" d="M58-10C51 8 94 8 85 20L74 24C82 11 35 19 46-10ZM66 41C58 53 12 47 27 67L35 74C18 53 63 64 69 51Z"/>
+      <path fill="#28466b" d="M141-5C134 21 122 12 129 39L134 36C129 19 145 19 147-4Z"/>
+      <path fill="#e3af52" d="m119 85 5-2 4 13-5 2zm47-37 6 6-4 4-6-6zM30 12l4-3 6 10-4 2z"/>
+      <path fill="#28466b" d="m27 91 4-3 8 8-4 3zm68-65 6-3 5 10-6 3z"/>
+      <g fill="url(#award-gold)">
+        <use href="#award-star" transform="translate(93 66) scale(1.22)"/>
+        <use href="#award-star" transform="translate(186 25) scale(.86)"/>
+        <use href="#award-star" transform="translate(60 108) scale(.54)"/>
+        <use href="#award-star" transform="translate(213 70) scale(.52)"/>
+      </g>
+    </svg>
+    <svg class="award-streamers right" viewBox="0 0 260 132" aria-hidden="true" focusable="false">
+      <path fill="#294566" d="M58-5C50 23 115 4 105 28L99 28C101 15 44 28 46-4ZM90 45C68 51 27 38 28 57L33 62C31 46 75 57 88 50Z"/>
+      <path fill="#ac742b" d="M60 26C43 52 85 62 46 88L39 83C76 58 32 51 50 22Z"/>
+      <path fill="url(#award-gold)" d="M56 16C10 29 117 14 103 36L95 45C110 24 3 43 47 14ZM82 34C94 57 20 43 29 71L38 78C31 54 102 67 91 34Z"/>
+      <path fill="#e3af52" d="m75 91 6-5 6 13-6 3zm67-68 6-4 6 11-6 3zm32 50 3-2 7 9-4 2z"/>
+      <path fill="#294566" d="m152 31-5 10 5 3 5-12zM19 76l4-2 4 7-4 2z"/>
+      <g fill="url(#award-gold)">
+        <use href="#award-star" transform="translate(128 67) scale(1.14)"/>
+        <use href="#award-star" transform="translate(195 34) scale(.62)"/>
+        <use href="#award-star" transform="translate(48 115) scale(.72)"/>
+      </g>
+    </svg>
+    <svg class="award-crown" viewBox="0 0 112 49" aria-hidden="true" focusable="false">
+      <path fill="url(#award-gold)" d="M29 14 45 25 56 6 67 25 83 14 76 38H36Z"/>
+      <path fill="#be8635" d="M36 41H76V45H36ZM29 14 45 25 36 38ZM83 14 67 25 76 38Z"/>
+      <path fill="#fff9e9" d="m56 20 4 6-4 6-4-6Z"/>
+      <g fill="#cd933a">
+        <circle cx="28" cy="12" r="3"/><circle cx="56" cy="4" r="3"/><circle cx="84" cy="12" r="3"/>
+        <use href="#award-star" transform="translate(11 29) scale(.72)"/>
+        <use href="#award-star" transform="translate(101 29) scale(.72)"/>
+      </g>
+    </svg>
+    <h1 id="award-title">中獎名單</h1>
+    <p id="award-meta"></p>
+    <ol id="award-list" aria-label="得獎者"></ol>
+    <div id="award-page-number" hidden></div>
+  </article>
+  <div id="award-tools">
+    <label for="award-event">活動標題<input id="award-event" type="text" value="中獎名單" maxlength="32" autocomplete="off"></label>
+    <button type="button" id="award-prev">上一頁</button>
+    <button type="button" id="award-next">下一頁</button>
+    <button type="button" id="award-clean" title="隱藏操作列，點畫面或按 Esc 還原">純截圖模式</button>
+    <button type="button" id="award-close">返回抽獎</button>
+  </div>
+</section>
 <script src="/app.js" defer></script>
 </body>
 </html>

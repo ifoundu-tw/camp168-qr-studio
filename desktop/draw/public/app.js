@@ -859,6 +859,102 @@ function loadDemo() {
   render();
 }
 
+// Render only confirmed winners. Keep the roster, its links and controls off the award sheet.
+const awardSize = 6;
+let awardPage = 0, previousScroll = 0;
+const awardSection = $('award-page');
+const awardNames = () => active().draw?.rows.filter(row => row.status === 'pass') || [];
+const initial = name => {
+  const text = name.trim().replace(/^@/,'');
+  if (typeof Intl.Segmenter === 'function') {
+    return new Intl.Segmenter('zh-Hant',{granularity:'grapheme'}).segment(text)[Symbol.iterator]().next().value?.segment || '★';
+  }
+  return Array.from(text)[0] || '★';
+};
+function updateAwardTitle() {
+  const title = $('award-title');
+  title.textContent = active().awardTitle?.trim() || '中獎名單';
+  title.classList.toggle('long', Array.from(title.textContent).length > 12);
+}
+function drawAwardPage() {
+  const winners = awardNames();
+  const pages = Math.max(1,Math.ceil(winners.length / awardSize));
+  awardPage = Math.max(0,Math.min(awardPage,pages-1));
+  const start = awardPage * awardSize;
+  const visible = winners.slice(start,start+awardSize);
+  const list = $('award-list');
+  list.dataset.count = String(visible.length);
+  list.replaceChildren();
+  for (const row of visible) {
+    const li = document.createElement('li');
+    const badge = document.createElement('span');
+    const label = document.createElement('strong');
+    const identified = row.name || (platform === 'ig' && row.account);
+    const name = identified ? displayName(row) : '第 ' + row.importNumber + ' 則留言';
+    badge.className = 'award-initial';
+    badge.setAttribute('aria-hidden','true');
+    badge.textContent = row.name ? initial(name) : '★';
+    label.className = 'award-name';
+    label.dir = 'auto';
+    label.textContent = name;
+    li.append(badge,label);
+    list.append(li);
+  }
+  updateAwardTitle();
+  $('award-meta').textContent = '恭喜 ' + winners.length + ' 位得獎者';
+  $('award-page-number').hidden = pages === 1;
+  $('award-page-number').textContent = (awardPage + 1) + ' / ' + pages;
+  $('award-prev').hidden = $('award-next').hidden = pages === 1;
+  $('award-prev').disabled = awardPage === 0;
+  $('award-next').disabled = awardPage === pages-1;
+}
+function cleanAward(clean) {
+  awardSection.classList.toggle('clean',clean);
+  $('award-tools').hidden = clean;
+  if (clean) awardSection.focus({preventScroll:true});
+  else $('award-clean').focus({preventScroll:true});
+}
+$('show-winners').onclick = () => {
+  if (!awardNames().length) return;
+  previousScroll = window.scrollY;
+  awardPage = 0;
+  $('award-event').value = active().awardTitle ?? '中獎名單';
+  drawAwardPage();
+  document.querySelector('main').hidden = true;
+  awardSection.hidden = false;
+  awardSection.tabIndex = -1;
+  window.scrollTo(0,0);
+  $('award-clean').focus({preventScroll:true});
+};
+$('award-close').onclick = () => {
+  awardSection.hidden = true;
+  document.querySelector('main').hidden = false;
+  $('show-winners').focus({preventScroll:true});
+  window.scrollTo(0,previousScroll);
+};
+$('award-event').oninput = event => {
+  active().awardTitle = event.target.value;
+  updateAwardTitle();
+};
+$('award-prev').onclick = () => { awardPage--; drawAwardPage(); };
+$('award-next').onclick = () => { awardPage++; drawAwardPage(); };
+$('award-clean').onclick = () => cleanAward(true);
+awardSection.addEventListener('click',event => {
+  if ($('award-tools').hidden && !$('award-tools').contains(event.target)) cleanAward(false);
+});
+window.addEventListener('keydown',event => {
+  if (awardSection.hidden || event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    if ($('award-tools').hidden) cleanAward(false);
+    else $('award-close').click();
+  } else if (event.target !== $('award-event') && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    awardPage += event.key === 'ArrowLeft' ? -1 : 1;
+    drawAwardPage();
+  }
+});
+
 const checks = ['like','share'];
 function reviewControls(activity, candidate) {
   let pending = false, rejected = false;
