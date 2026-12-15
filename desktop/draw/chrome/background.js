@@ -38,7 +38,7 @@ function avatarSource(raw) {
   try {
     const url=new URL(raw);
     if (url.protocol!=='https:' || url.username || url.password || url.port || url.hash ||
-        !url.hostname.endsWith('.fbcdn.net') || !/\.(?:jpe?g|png|webp)$/i.test(url.pathname)) return '';
+        !url.hostname.endsWith('.fbcdn.net') || !/\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname)) return '';
     return url.href;
   } catch { return ''; }
 }
@@ -49,7 +49,7 @@ async function thumbnail(url,signal) {
     referrerPolicy:'no-referrer',signal});
   const mime=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
   const limit=1024*1024;
-  if (!response.ok || !response.body || !['image/jpeg','image/png','image/webp'].includes(mime) ||
+  if (!response.ok || !response.body || !['image/jpeg','image/png','image/webp','image/avif'].includes(mime) ||
       Number(response.headers.get('content-length'))>limit) {
     await response.body?.cancel();
     return null;
@@ -79,14 +79,13 @@ async function deliverPortraits(session, portraits) {
   const deadline=Date.now()+21000;
   let remaining=8*1024*1024;
   const cache=new Map();
-  const push=async (items,done)=>{
-    const result=await fetch('http://127.0.0.1:18789/avatars',{
+  const submitted=portraits.length;
+  let loaded=0, sent=0;
+  const push=(items,done,stats)=>fetch('http://127.0.0.1:18789/avatars',{
       method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({session,items,done}),
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({session,items,done,stats}),
       signal:AbortSignal.timeout(2800)
     });
-    return result.ok;
-  };
   try {
     for (let start=0;start<portraits.length && remaining>0 && Date.now()<deadline;start+=6) {
       if (avatarJob!==session) return;
@@ -101,10 +100,20 @@ async function deliverPortraits(session, portraits) {
         return {id:item.id,data};
       }));
       const items=batch.filter(Boolean);
-      if (items.length && !await push(items,false)) return;
+      if (!items.length) continue;
+      loaded+=items.length;
+      if (avatarJob!==session || !(await push(items,false)).ok) return;
+      sent+=items.length;
     }
-    await push([],true);
-  } finally { cache.clear(); }
+  } finally {
+    cache.clear();
+    // Totals only. Never resend a photo or roster after a lost acknowledgement.
+    if (avatarJob===session) {
+      const result=await push([],true,{submitted,loaded,failed:submitted-loaded,sent});
+      // Older receivers accept only the original three fields.
+      if (result.status===400) await push([],true);
+    }
+  }
 }
 
 const service = 'camp168-facebook-v1';

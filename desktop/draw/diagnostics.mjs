@@ -8,26 +8,45 @@ const countFields = ['imported','excluded','participants','withAuthor','withName
 // Developer diagnostics: only the most recent connection state and a
 // validated version. Never serialize a roster, a header, an ID or a URL.
 let previousChrome='', chromeTime=0;
-export async function recordChromeStatus(data) {
+export async function recordChromeStatus(data,aggregate=null) {
   try {
     const root=process.env.LOCALAPPDATA;
     if (!root || !isAbsolute(root) || /^[\\/]{2}/.test(root)) return;
     const state=['idle','waiting','ready','avatars','expired'].includes(data.state) ? data.state : 'unknown';
     const version=typeof data.extensionVersion==='string' &&
       /^(?:legacy|\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,5})$/.test(data.extensionVersion) ? data.extensionVersion : '';
-    const key=state+'|'+version;
+    const transfer=avatarTransferSummary(aggregate);
+    const key=state+'|'+version+'|'+JSON.stringify(transfer);
     const now=Date.now();
     if (previousChrome===key && now-chromeTime<30000) return;
     const folder=join(root,'Camp168QrStudio','DrawDiagnostics');
     await mkdir(folder,{recursive:true});
     const temp=join(folder,randomUUID()+'.tmp');
     try {
-      await writeFile(temp,JSON.stringify({updatedAt:new Date(now).toISOString(),state,version}),{flag:'wx',mode:0o600});
+      await writeFile(temp,JSON.stringify({updatedAt:new Date(now).toISOString(),state,version,...(transfer ? {transfer} : {})}),{flag:'wx',mode:0o600});
       await rename(temp,join(folder,'extension.json'));
       previousChrome=key;
       chromeTime=now;
     } finally { await unlink(temp).catch(()=>{}); }
   } catch { /* Diagnostics must never interrupt delivery. */ }
+}
+
+function avatarTransferSummary(value) {
+  if (!value || !timestamp(value.startedAt) ||
+      typeof value.avatarsRequested !== 'boolean' || typeof value.complete !== 'boolean' ||
+      !['comments','participants','received'].every(key =>
+        Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 20000) ||
+      value.participants > value.comments || value.received > value.participants) return null;
+  const result = {startedAt:value.startedAt,comments:value.comments,participants:value.participants,
+    avatarsRequested:value.avatarsRequested,received:value.received,complete:value.complete};
+  const stats=value.stats;
+  if (stats && ['submitted','loaded','failed','sent'].every(key =>
+      Number.isInteger(stats[key]) && stats[key] >= 0 && stats[key] <= 20000) &&
+      stats.sent <= stats.loaded && stats.loaded <= stats.submitted &&
+      stats.loaded + stats.failed === stats.submitted) {
+    result.stats={submitted:stats.submitted,loaded:stats.loaded,failed:stats.failed,sent:stats.sent};
+  }
+  return result;
 }
 
 function loginSummary({status,configured,assets}) {

@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-15T20:01:00+08:00');
+  const publishedAt = Date.parse('2026-12-15T22:17:00+08:00');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '新增線上更新入口，主程式與插件一起更新。版號移至視窗內。'
+    '修正 Facebook AVIF 頭像，完整顯示留言者照片。'
   ];
 
   const version = globalThis.camp168AppVersion;

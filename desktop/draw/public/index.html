@@ -7,7 +7,7 @@
 </head>
 <body>
 <main data-chrome-state="checking" data-chrome-locked="true">
-<div class="intro"><div><h1>留言抽獎</h1><p id="draw-caption" hidden>設定活動條件，抽出候選人並確認得獎名單。</p></div><div class="tabs" role="group" aria-label="活動平台"><button id="fb" aria-pressed="true">Facebook</button><button id="ig" aria-pressed="false">Instagram</button></div></div>
+<div class="intro"><div><h1>留言抽獎</h1><p id="draw-caption" hidden>設定活動條件，抽出得獎名單。</p></div><div class="tabs" role="group" aria-label="活動平台"><button id="fb" aria-pressed="true">Facebook</button><button id="ig" aria-pressed="false">Instagram</button></div></div>
 <div class="grid">
 <section class="card import-card">
 <div class="bar" id="import-heading" hidden><h2>匯入貼文留言</h2><button id="demo" type="button" class="mini" hidden disabled>載入示範留言</button></div>
@@ -88,7 +88,7 @@
 <label><input type="checkbox" id="require-like"> 須按讚</label>
 <label><input type="checkbox" id="require-share"> 須分享</label>
 </div>
-<p class="sub" id="interaction-help">只核對勾選的條件。按讚與分享由你在抽出候選人後逐項確認。</p>
+<p class="sub" id="interaction-help">按讚、分享皆不限，抽獎後直接列出得獎名單。</p>
 </div>
 <div id="tag-rule">
 <label for="mention-minimum">最少 TAG 人數</label>
@@ -99,10 +99,10 @@
 <div class="metrics"><div class="metric"><strong id="count">0</strong><span class="sub">匯入留言</span></div><div class="metric"><strong id="eligible">0</strong><span id="eligible-label" class="sub">符合留言條件</span></div><div class="metric"><strong id="unknown">0</strong><span class="sub">無法辨識帳號</span></div></div>
 <p id="excluded-page" class="sub" hidden></p>
 <p id="name-help" class="name-note" role="status" hidden></p>
-<div class="actions"><button id="draw" class="primary" aria-describedby="draw-help" disabled>抽出候選人</button></div><p id="draw-help" class="sub" role="status"></p>
+<div class="actions"><button id="draw" class="primary" aria-describedby="draw-help" disabled>正式抽獎</button></div><p id="draw-help" class="sub" role="status"></p>
 </section>
-<section id="draw-review" class="card review" hidden inert><div class="bar"><h2 id="review-title">候選人與資格核對</h2><a id="post-link" target="_blank" rel="noopener noreferrer" hidden>開啟活動貼文</a></div>
-<p id="review-summary" role="status">抽獎後會顯示候選順序與核對狀態。</p>
+<section id="draw-review" class="card review" hidden inert><div class="bar"><h2 id="review-title">抽獎結果</h2><a id="post-link" target="_blank" rel="noopener noreferrer" hidden>開啟活動貼文</a></div>
+<p id="review-summary" role="status">抽獎後會顯示得獎名單與備取順序。</p>
 <button type="button" id="export-preview" hidden>匯出抽獎名單</button>
 <div id="candidate" class="candidate" hidden><span class="sub">目前待核對</span><strong id="candidate-name"></strong><p id="candidate-comment"></p>
 <div class="person"><a id="candidate-link" target="_blank" rel="noopener noreferrer" hidden>在 Facebook 開啟這則留言</a><span id="candidate-no-link" class="sub" hidden>未取得原留言連結</span></div>

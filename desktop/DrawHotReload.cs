@@ -59,6 +59,43 @@ internal static class DrawHotReload
         }
     }
 
+    private static readonly object portraitLock = new object();
+    private static string lastPortraitView;
+    private static DateTime lastPortraitWrite;
+    internal static void RecordPortraitView(string counts)
+    {
+        if (String.IsNullOrEmpty(counts) || counts.Length > 17 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(counts,@"\A[0-9]{1,5},[0-9]{1,5},[0-9]{1,5}\z")) return;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        int[] n = Array.ConvertAll(counts.Split(','),field => Int32.Parse(field,culture));
+        // One received portrait can be rendered in several places at once.
+        if (n[0] > 20000 || n[1] > n[0] || n[2] > 20000) return;
+        lock (portraitLock) {
+            var now = DateTime.UtcNow;
+            if (counts == lastPortraitView && (now-lastPortraitWrite).TotalSeconds < 30) return;
+            var dir = Path.Combine(Program.AppData,"DrawDiagnostics");
+            var temp = Path.Combine(dir,Guid.NewGuid().ToString("N")+".tmp");
+            try {
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir,"portraits.json");
+                string json = String.Format(culture,
+                    "{{\"schema\":1,\"time\":\"{0:yyyy-MM-ddTHH:mm:ss.fffZ}\",\"participants\":{1},\"received\":{2},\"rendered\":{3}}}",
+                    now,n[0],n[1],n[2]);
+                File.WriteAllText(temp,json,new UTF8Encoding(false));
+                if (File.Exists(file)) File.Replace(temp,file,null);
+                else File.Move(temp,file);
+                lastPortraitView = counts;
+                lastPortraitWrite = now;
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
     internal static Stream Open(string asset)
     {
         if (!Enabled || (asset!="index.html" && asset!="draw.css" && asset!="app.js" && asset!="hot.js"))

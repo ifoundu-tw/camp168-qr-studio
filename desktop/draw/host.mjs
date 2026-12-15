@@ -52,7 +52,7 @@ for await (const line of lines) {
   if (typeof request?.path !== 'string' || !request.path.startsWith('/chrome/'))
     await recordDiagnostics(login,request,result);
   else if (developer && result.data?.state)
-    await recordChromeStatus(result.data);
+    await recordChromeStatus(result.data,receiver.diagnostics());
   process.stdout.write(result.status + ' ' + JSON.stringify(result.data) + '\n');
 }
 await receiver.close();

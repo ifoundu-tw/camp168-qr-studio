@@ -15,7 +15,20 @@
       const view = platform === 'fb' && (active().source?.authorStats || active().source?.chrome)
         ? [count('tr'),count('.person > .missing'),count('.person > a'),count('a.comment-link')].join(',')
         : '0,0,0,0';
-      const res = await fetch('/_draw-revision.json', {cache:'no-store',headers:{'X-Draw-View':view}});
+      let portraits = '0,0,0';
+      try {
+        if (typeof portraitViewCounts === 'function') {
+          const counts = String(portraitViewCounts());
+          if (/^\d{1,5},\d{1,5},\d{1,5}$/.test(counts)) {
+            const [participants,received,rendered] = counts.split(',').map(Number);
+            if (participants <= 20000 && received <= participants && rendered <= 20000)
+              portraits = [participants,received,rendered].join(',');
+          }
+        }
+      } catch { /* A missing or stale diagnostic must not block a reload. */ }
+      const res = await fetch('/_draw-revision.json', {cache:'no-store',headers:{
+        'X-Draw-View':view, 'X-Draw-Portraits':portraits
+      }});
       if (!res.ok) { previous = ''; return; }
       const next = await res.json();
       if (!next.script || !next.css || (loaded.backend && !next.backend)) { previous = ''; return; }

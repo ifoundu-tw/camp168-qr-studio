@@ -77,6 +77,7 @@ function finishAvatars(session) {
   const avatars = session.avatars;
   if (!avatars || avatars.done) return;
   avatars.done = true;
+  if (session.transfer) session.transfer.complete = true;
   clearTimeout(avatars.timer);
   avatars.profiles.clear();
   avatars.seen.clear();
@@ -88,8 +89,10 @@ function finishAvatars(session) {
 function acceptAvatars(value,session,reply) {
   const avatars = session.avatars;
   if (!value || value.session !== avatars.token) return reply(403);
-  if (Object.keys(value).length !== 3 || typeof value.done !== 'boolean' ||
+  const hasStats = Object.hasOwn(value,'stats');
+  if (Object.keys(value).length !== (hasStats ? 4 : 3) || typeof value.done !== 'boolean' ||
       !Array.isArray(value.items) || value.items.length > avatarBatch) return reply(400);
+  if (hasStats && (!value.done || value.items.length || !validAvatarStats(value.stats))) return reply(400);
   const profiles = new Set();
   let total = avatars.bytes;
   for (const item of value.items) {
@@ -103,10 +106,20 @@ function acceptAvatars(value,session,reply) {
   // Commit the whole batch only after checking every item. Keep the total
   // across polls, so draining the queue cannot bypass the session budget.
   avatars.bytes = total;
+  session.transfer.received += value.items.length;
+  if (hasStats) session.transfer.stats = {...value.stats};
   for (const profile of profiles) avatars.seen.add(profile);
   if (value.items.length) avatars.batches.push(value.items);
   if (value.done) finishAvatars(session);
   reply(200,{ok:true});
+}
+
+function validAvatarStats(stats) {
+  return stats && Object.keys(stats).length === 4 &&
+    ['submitted','loaded','failed','sent'].every(key =>
+      Number.isInteger(stats[key]) && stats[key] >= 0 && stats[key] <= 20000) &&
+    stats.sent <= stats.loaded && stats.loaded <= stats.submitted &&
+    stats.loaded + stats.failed === stats.submitted;
 }
 
 function receive(req, res, session) {
@@ -171,6 +184,11 @@ function receive(req, res, session) {
     } catch { return reply(400); }
     session.state = 'ready';
     session.payload = roster;
+    session.transfer = {
+      startedAt:new Date().toISOString(),comments:roster.comments.length,
+      participants:roster.comments.filter(row=>!row.byPage).length,
+      avatarsRequested:withAvatars,received:0,complete:!withAvatars
+    };
     if (withAvatars) {
       const token = randomBytes(16).toString('hex');
       session.avatars = {token,profiles:avatarProfiles(roster),seen:new Set(),batches:[],bytes:0,done:false,
@@ -189,10 +207,12 @@ function receive(req, res, session) {
 // the roster. The private desktop bridge consumes it once or it expires.
 export function createReceiver() {
   let current;
+  let lastTransfer;
   let expired = false;
   function close() {
     expired = false;
     if (current) {
+      if (current.transfer) lastTransfer = current.transfer;
       current.state = 'idle';
       current.payload = undefined;
       clearTimeout(current.timer);
@@ -263,5 +283,9 @@ export function createReceiver() {
     close();
     return {state:'ready',payload};
   }
-  return {start,poll,close};
+  function diagnostics() {
+    const value = current?.transfer || lastTransfer;
+    return value ? {...value,...(value.stats ? {stats:{...value.stats}} : {})} : null;
+  }
+  return {start,poll,close,diagnostics};
 }

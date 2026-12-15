@@ -41,6 +41,10 @@ internal sealed partial class StudioForm
                     string counts = request.Headers.GetHeader("X-Draw-View");
                     if (counts.Length <= 11) await Task.Run(() => DrawHotReload.RecordView(counts));
                 }
+                if (request.Headers.Contains("X-Draw-Portraits")) {
+                    string counts = request.Headers.GetHeader("X-Draw-Portraits");
+                    if (counts.Length <= 17) await Task.Run(() => DrawHotReload.RecordPortraitView(counts));
+                }
                 args.Response = env.CreateWebResourceResponse(DrawHotReload.Revision(),200,"OK",
                     "Content-Type: application/json; charset=utf-8\r\n" + common);
                 return;

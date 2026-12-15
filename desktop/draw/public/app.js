@@ -24,6 +24,15 @@ const main = document.querySelector('main');
 const portraitBooks = new WeakMap();
 const portraitLabels = new WeakMap();
 
+function portraitViewCounts() {
+  const activity = active();
+  if (platform !== 'fb' || !activity.source?.chrome) return '0,0,0';
+  const participants = new Set(activity.comments.filter(row=>!row.byPage && row.account).map(row=>row.account)).size;
+  const received = portraitBooks.get(activity.source)?.size || 0;
+  const rendered = document.querySelectorAll('#rows canvas.portrait,#candidate-name canvas.portrait,#winner-list canvas.portrait,#award-page:not([hidden]) canvas.portrait').length;
+  return [participants,received,rendered].join(',');
+}
+
 function newActivity(entryMode) {
   return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', draw: null, page: 0};
 }
@@ -309,10 +318,14 @@ function say(message, error = false) {
   $('notice').classList.toggle('error', error);
 }
 
+function needsReview(activity) {
+  return activity.like || activity.share;
+}
+
 function drawBlocker(activity, eligible, want, invalidMentions) {
   if (chromeLocked()) return '請先確認 Chrome 擴充功能已連線。';
   if (busy) return '請等目前的載入作業完成。';
-  if (activity.draw) return '候選順序已固定。';
+  if (activity.draw) return needsReview(activity) ? '候選順序已固定。' : '抽獎已完成。';
   if (!activity.comments.length) return '請先匯入貼文留言。';
   if (invalidMentions) return '請修正最少標註人數。';
   if (activity.commentMode === 'exact') {
@@ -363,6 +376,7 @@ function render() {
   const locked = chromeLocked();
   const activity = active();
   const draw = activity.draw;
+  const manual = needsReview(activity);
   const entries = draw?.rows ?? qualified(activity);
   const eligible = entries.length;
   const byComment = activity.entryMode === 'comment';
@@ -380,6 +394,9 @@ function render() {
     ? '符合條件的留言各算一次，沒有帳號 ID 也可參加。同一人留言多次會有多次機會。'
     : '只納入可辨識帳號的留言，同一帳號只算一次。';
   $('interaction-rules').hidden = platform !== 'fb';
+  $('interaction-help').textContent = !manual ? '按讚、分享皆不限，抽獎後直接列出得獎名單。'
+    : activity.like && activity.share ? '按讚與分享都需人工核對。'
+    : activity.like ? '按讚需人工核對，分享不限。' : '分享需人工核對，按讚不限。';
   for (const field of checks) {
     const input = $('require-' + field);
     input.checked = activity[field];
@@ -441,23 +458,28 @@ function render() {
   $('import').disabled ||= !$('post').value;
   $('meta-setup-label').textContent = loginConfigured ? '管理本機授權設定' : '首次設定（應用程式金鑰）';
   const blocked = drawBlocker(activity, eligible, want, invalidMentions);
+  $('draw').textContent = manual ? '抽出候選人' : '正式抽獎';
   $('draw').disabled = Boolean(blocked);
   $('draw-help').textContent = blocked;
   $('selection').hidden = activity.posts.length === 0;
   $('review-actions').hidden = locked || !draw;
+  $('undo').hidden = !manual;
+  $('undo').disabled = !manual || !draw || !entries.some(row => row.status !== 'pending');
+  $('export').textContent = manual ? '匯出候選與核對結果' : '匯出抽獎結果';
   const preview = !locked && !draw && platform === 'fb' && eligible > 0;
   $('export-preview').hidden = !preview;
   $('table').hidden = locked || (!draw && !preview);
-  $('review-title').textContent = preview ? '抽獎名單預覽' : '候選人與資格核對';
+  $('review-title').textContent = preview ? '抽獎名單預覽' : manual ? '候選人與資格核對' : '抽獎結果';
   $('name-column').textContent = platform === 'fb' ? '姓名' : '帳號';
   const rows = $('rows');
   rows.replaceChildren();
   $('candidate').hidden = true;
+  $('pass').disabled = $('fail').disabled = true;
   $('candidate-name').replaceChildren();
   $('winner-list').replaceChildren();
   $('winner-section').hidden = true;
   if (locked || (!draw && !preview)) {
-    $('review-summary').textContent = '抽獎後會顯示候選順序與核對狀態。';
+    $('review-summary').textContent = manual ? '抽獎後會顯示候選順序與核對狀態。' : '抽獎後會顯示得獎名單與備取順序。';
     return;
   }
   const confirmed = entries.filter(row => row.status === 'pass');
@@ -471,8 +493,8 @@ function render() {
   }
   const pending = entries.findIndex(row => row.status === 'pending');
   const complete = draw && winners === draw.want;
-  const current = !complete && pending >= 0 ? draw.rows[pending] : null;
-  $('review-summary').textContent = preview ? '依匯入順序列出符合條件的留言。抽出候選人後才會隨機排序。' :
+  const current = manual && draw && !complete && pending >= 0 ? draw.rows[pending] : null;
+  $('review-summary').textContent = preview ? '依匯入順序列出符合條件的留言，抽獎時才會隨機排序。' :
     '已確認 ' + winners + '／' + draw.want + ' 位得獎者 · ' +
     (complete ? '名額已滿' : current ? '請開啟活動貼文，核對下列候選人。' : '候選人已全部核對，剩餘名額從缺。');
   $('candidate').hidden = !current;
@@ -482,7 +504,6 @@ function render() {
     showCandidateLink(current);
     reviewControls(activity,current);
   }
-  $('undo').disabled = !draw || !entries.some(row => row.status !== 'pending');
   const pageSize = 20;
   const pages = Math.ceil(entries.length / pageSize);
   activity.page = Math.min(activity.page, pages - 1);
@@ -521,7 +542,8 @@ function displayName(row) {
 function statusLabel(row, complete, next) {
   if (row.status === 'pass') return '確認得獎';
   if (row.status === 'fail') return '已遞補';
-  return complete ? '備取未核對' : next ? '待核對' : '候選待命';
+  if (complete) return needsReview(active()) ? '備取未核對' : '備取';
+  return next ? '待核對' : '候選待命';
 }
 
 function refreshPosts() {
@@ -899,7 +921,8 @@ function collectPortraits(session,source,generation) {
       }
       // Update visible badges in place even during a draw. No form, scroll,
       // verification choice or random ordering is reset by a late photo.
-      if (batch.items.length) document.querySelectorAll('.portrait-target').forEach(paintPortrait);
+      if (batch.items.length) await Promise.all([...document.querySelectorAll('.portrait-target')].map(paintPortrait));
+      if (!valid()) return;
       report(batch.done);
       if (batch.done) {
         avatarTransfer=null;
@@ -953,6 +976,7 @@ function receiveChrome() {
         if (source && typeof result.avatarSession==='string' && /^[a-f0-9]{32}$/.test(result.avatarSession))
           collectPortraits(result.avatarSession,source,generation);
         else if (result.avatarSession) receiverCall('close').catch(()=>{});
+        else if (source) showProbe('名單已接收，這批未取得頭像。',true);
       } else if (result.state === 'waiting') {
         const version = result.extensionVersion || 'unknown';
         if (result.extensionReady === true && connected !== version) {
@@ -1143,10 +1167,10 @@ function reviewControls(activity, candidate) {
     rejected ||= value === 'no';
   }
   $('pass').disabled = pending || rejected;
-  $('fail').disabled = (activity.like || activity.share) && !rejected;
+  $('fail').disabled = !rejected;
   $('review-help').textContent = rejected ? '未符合活動條件，可依序遞補。' :
     pending ? '請開啟活動貼文核對勾選的條件。無法確認時請先保留待核對。' :
-    activity.like || activity.share ? '已完成核對，可確認得獎。' : '';
+    '已完成核對，可確認得獎。';
 }
 for (const field of checks) {
   $('require-' + field).onchange = event => {
@@ -1156,7 +1180,7 @@ for (const field of checks) {
   $('review-' + field).onchange = event => {
     const activity = active();
     const row = activity.draw?.rows.find(entry => entry.status === 'pending');
-    if (!activity[field] || !row) return;
+    if ($('candidate').hidden || !activity[field] || !row) return;
     row[field] = event.target.value;
     reviewControls(activity, row);
   };
@@ -1170,7 +1194,7 @@ function verification(activity, row, field) {
 }
 
 function verdict(status) {
-  if (chromeLocked() || $(status).disabled) return;
+  if (chromeLocked() || !needsReview(active()) || $(status).disabled) return;
   const draw = active().draw;
   if (!draw || draw.rows.filter(row => row.status === 'pass').length >= draw.want) return;
   const candidate = draw.rows.find(row => row.status === 'pending');
@@ -1253,14 +1277,20 @@ $('draw').onclick = () => {
   if (chromeLocked() || $('draw').disabled) return;
   if (!avatarTransfer) stopReceiver();
   const activity = active();
-  activity.draw = {rows: shuffled(qualified(activity)), want: Number(activity.quantity), fromChromeView:chromeMode()};
+  const rows = shuffled(qualified(activity));
+  const want = Number(activity.quantity);
+  if (!needsReview(activity)) {
+    for (const winner of rows.slice(0, want)) winner.status = 'pass';
+  }
+  activity.draw = {rows, want, fromChromeView:chromeMode()};
   activity.page = 0;
   render();
-  $(activity.like ? 'review-like' : activity.share ? 'review-share' : 'pass').focus();
+  $(activity.like ? 'review-like' : activity.share ? 'review-share' : 'show-winners').focus();
 };
 $('pass').onclick = () => verdict('pass');
 $('fail').onclick = () => verdict('fail');
 $('undo').onclick = () => {
+  if (chromeLocked() || !needsReview(active()) || $('undo').disabled) return;
   const row = active().draw.rows.findLast(candidate => candidate.status !== 'pending');
   if (row) { row.status = 'pending'; delete row.like; delete row.share; }
   render();
@@ -1274,7 +1304,7 @@ $('save-report').onclick = () => {
   if (report) downloadText('FB-姓名匯入檢查.txt', report, 'text/plain');
 };
 $('reset').onclick = () => {
-  if (!confirm('清除候選順序及資格核對結果？匯入的留言會保留。')) return;
+  if (!confirm('清除本次抽獎結果與順序？匯入的留言會保留。')) return;
   active().draw = null;
   active().page = 0;
   render();

@@ -56,7 +56,7 @@
 
   // Inspect the raw authority before URL parsing can normalize credentials,
   // an explicit :443, escaped labels, or Unicode dots into a different URL.
-  const photoSource = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+fbcdn\.net)\/(?:[\w.~-]+\/)*[\w.~-]+\.(?:jpe?g|png|webp)(?:\?[^#]*)?$/i;
+  const photoSource = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+fbcdn\.net)\/(?:[\w.~-]+\/)*[\w.~-]+\.(?:jpe?g|png|webp|avif)(?:\?[^#]*)?$/i;
   function photoUrl(raw) {
     if (!raw || raw.length > 4096 || /[^\x21-\x7e]|[\\#]|\/\.{1,2}\//.test(raw)) return;
     const match = photoSource.exec(raw);
@@ -80,12 +80,31 @@
     if (href && legacy && href !== legacy) return;
     return photoUrl(href ?? legacy);
   }
-  function authorPhoto(row, author, stamp) {
+  // A linked portrait can include SVG <title> or <desc> text. Neither is
+  // the person's visible name, even when the same link contains that name.
+  function profileText(anchor) {
+    if (!anchor.querySelector('svg')) return compact(anchor.textContent);
+    let text = '';
+    function collect(node) {
+      if (node.nodeType === 3) text += node.data;
+      else if (node.nodeType === 1 && node.localName !== 'svg') {
+        for (const child of node.childNodes) collect(child);
+      }
+    }
+    collect(anchor);
+    return compact(text);
+  }
+  const portraitBoundary = '[role="article"],[hidden],[inert],script,style,template,noscript,button,[role="button"],[role="menu"],[role="toolbar"],footer,form,[data-comment-text],[data-ad-preview="message"],[data-ad-preview="attachment"],[data-link-preview],[contenteditable="true"],[data-emoji],[data-tag],[data-badge]';
+  function authorPhoto(row, author, stamp, body) {
     let found;
-    for (const anchor of row.querySelectorAll('a[href]')) {
-      if (anchor === author.anchor) break;
-      if (anchor.closest('[role="article"]') !== row || compact(anchor.textContent) ||
-          anchor.closest(hidden + ',button,[role="button"],[role="menu"],[data-comment-text],[data-ad-preview="message"],[contenteditable="true"]')) continue;
+    for (const image of row.querySelectorAll('img,svg image')) {
+      // A decorative duplicate of the visible author link is often marked
+      // aria-hidden. Keep the article, message and identity checks separate.
+      if (image.closest(portraitBoundary) !== row || body?.contains(image)) continue;
+      const anchor = image.closest('a[href]');
+      if (!anchor || !row.contains(anchor) || (anchor !== author.anchor && profileText(anchor))) continue;
+      if (!(anchor.compareDocumentPosition(stamp.anchor) & 4) ||
+          (body && (body.compareDocumentPosition(anchor) & 4))) continue;
       const link = facebook(anchor.getAttribute('href'));
       if (!link || person(link)?.key !== author.profile.key || link.searchParams.has('reply_comment_id') ||
           link.searchParams.getAll('id').length > 1) continue;
@@ -93,14 +112,13 @@
         const key = commentKey(link);
         const postId = author.post || stamp.post || (number.test(stamp.source.key) && stamp.source.key);
         if (key?.id !== stamp.id || (key.post && postId && key.post !== postId)) continue;
+      } else {
+        // Without the comment id, accept only a separate leading profile
+        // link outside inline comment text. Never infer identity from order.
+        if (!(anchor.compareDocumentPosition(author.anchor) & 4)) continue;
+        const inline = image.closest('[dir="auto"]');
+        if (inline && row.contains(inline) && !inline.contains(author.anchor)) continue;
       }
-      const pictures = anchor.querySelectorAll('img,svg image');
-      if (pictures.length !== 1) continue;
-      const image = pictures[0];
-      if (image.closest('[hidden],[inert],[data-comment-text],[data-ad-preview="message"],[data-emoji],[data-tag]') ||
-          image.closest('a[href]') !== anchor) continue;
-      const inline = image.closest('[dir="auto"]');
-      if (inline && row.contains(inline) && !inline.contains(author.anchor)) continue;
       const url = pictureSource(image);
       if (!url) continue;
       if (found && found !== url) return;
@@ -177,7 +195,7 @@
     for (const hit of prose.matchAll(/(?:^|[^\p{L}\p{N}_.@\/])@([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)/gu)) {
       if (!aliases.has(hit[1])) tagged.add('@'+hit[1]);
     }
-    return {text:text.trim(),tagCount:tagged.size};
+    return {text:text.trim(),tagCount:tagged.size,body};
   }
 
   function readRow(row) {
@@ -195,7 +213,7 @@
         continue;
       }
       const profile = person(u);
-      const name = compact(a.textContent);
+      const name = profileText(a);
       if (profile && name && name.length <= 200 && label.includes(name))
         authors.push({profile,name,anchor:a,...key});
     }
@@ -284,12 +302,12 @@
       const name = author.name;
       const profileUrl = author.profile.url;
       const commentUrl = source.url + '?comment_id=' + id;
-      const {text,tagCount} = message(row,author,stamp);
+      const {text,tagCount,body} = message(row,author,stamp);
       const byPage = pageKeys.has(author.profile.key);
       const prior = rows.get(id);
       if (prior && (prior.profileUrl !== profileUrl || prior.name !== name || (prior.tagCount || 0) !== tagCount || prior.text !== text))
         throw new Error('同一則留言出現不同的作者或內容。請重新載入貼文再試。');
-      const avatarUrl = !byPage && (authorPhoto(row,author,stamp) || prior?.avatarUrl);
+      const avatarUrl = !byPage && (authorPhoto(row,author,stamp,body) || prior?.avatarUrl);
       rows.set(id,{id,name,profileUrl,commentUrl,text,byPage,...(tagCount || /[@＠]/u.test(text) ? {tagCount} : {}),
         ...(avatarUrl ? {avatarUrl} : {})});
     }
