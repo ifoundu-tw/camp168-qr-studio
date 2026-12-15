@@ -67,12 +67,12 @@ try {
         $resources += "/resource:$($asset.FullName),ui$relative"
         if ($relative -notlike '*.txt') { '"' + $relative.Substring(1) + '"' }
     }
-    foreach ($name in @('index.html','draw.css','app.js')) {
+    foreach ($name in @('index.html','draw.css','app.js','private.html','private.css','private.js')) {
         $resources += "/resource:$(Join-Path $draw "public/$name"),draw.$name"
     }
     $moduleHashes = ''
     $extension = @('manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js')
-    foreach ($name in (@('host.mjs','bridge.mjs','worker.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs') + $extension + 'node.exe')) {
+    foreach ($name in (@('host.mjs','bridge.mjs','worker.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','private-store.mjs','private-tasks.mjs','private-graph.mjs') + $extension + 'node.exe')) {
         $file = if ($name -eq 'node.exe') { $NodePath }
                 elseif ($extension -contains $name) { Join-Path $draw "chrome/$name" }
                 else { Join-Path $draw $name }

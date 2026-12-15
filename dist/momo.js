@@ -21,15 +21,20 @@
   }
 
   function init(desktop, request) {
-    const sections = {codes:$('codesTool'),images:$('imageTool'),rename:$('renameTool'),draw:$('drawTool')};
+    const sections = {codes:$('codesTool'),images:$('imageTool'),rename:$('renameTool'),draw:$('drawTool'),private:$('privateTool')};
     const toggles = [...document.querySelectorAll('[data-category]')];
     const drawFrame = sections.draw?.querySelector('iframe');
+    const privateFrame = sections.private?.querySelector('iframe');
     const syncDrawTab = () => {
       if (drawFrame?.hasAttribute('src')) drawFrame.contentWindow?.postMessage({
         type:'camp168:draw-tab', active:!sections.draw.hidden
       }, 'https://draw.camp168-qr.local');
+      if (privateFrame?.hasAttribute('src')) privateFrame.contentWindow?.postMessage({
+        type:'camp168:private-tab', active:!sections.private.hidden
+      }, 'https://draw.camp168-qr.local');
     };
     drawFrame?.addEventListener('load', syncDrawTab);
+    privateFrame?.addEventListener('load', syncDrawTab);
     for (const button of toggles) button.addEventListener('click',()=>{
       const type = button.dataset.category;
       for (const [name,section] of Object.entries(sections)) if (section) section.hidden = name !== type;
@@ -37,7 +42,11 @@
       $('openScan').hidden = type !== 'codes';
       if (type === 'draw' && !drawFrame.hasAttribute('src')) {
         drawFrame.src = 'https://draw.camp168-qr.local/';
-      } else syncDrawTab();
+      }
+      if (type === 'private' && !privateFrame.hasAttribute('src')) {
+        privateFrame.src = 'https://draw.camp168-qr.local/private.html';
+      }
+      syncDrawTab();
     });
     for (const nav of document.querySelectorAll('.tool-switcher')) {
       const buttons = [...nav.querySelectorAll('button')];

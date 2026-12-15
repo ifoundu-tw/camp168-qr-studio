@@ -32,7 +32,7 @@
   // Only these static view names and switcher options may cross WebViews.
   const views = new Set(['','codesTool','imageTool','momoTool','splitTool','convertTool','renameTool']);
   const options = {
-    category:['codes','images','rename','draw'],
+    category:['codes','images','rename','draw','private'],
     imageTool:['momoTool','splitTool','convertTool'],
     tab:['style','center','advanced'],
     mode:['batch','single','barcode'],

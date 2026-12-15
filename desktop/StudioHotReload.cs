@@ -24,11 +24,11 @@ internal static class StudioHotReload
     private static readonly string Ready = Path.Combine(Source,".openai","studio-installed.sha256");
     private static readonly string Settings = Path.Combine(Program.AppData,"HotReload");
     private static readonly string[] Files = DrawBuild.UiFiles;
-    private static readonly string[] Backend = {"host.mjs","meta-login.mjs","bridge.mjs","worker.mjs","diagnostics.mjs","receiver.mjs"};
+    private static readonly string[] Backend = {"host.mjs","meta-login.mjs","bridge.mjs","worker.mjs","diagnostics.mjs","receiver.mjs","private-store.mjs","private-tasks.mjs","private-graph.mjs"};
     internal static readonly bool Enabled = IsEnabled();
-    internal static readonly string[] Tabs = {"codes","images","rename","draw"};
+    internal static readonly string[] Tabs = {"codes","images","rename","draw","private"};
     private static readonly string[] Args = Environment.GetCommandLineArgs();
-    private static readonly string[] TabFlags = {"--codes","--images","--rename","--draw"};
+    private static readonly string[] TabFlags = {"--codes","--images","--rename","--draw","--private"};
     private static readonly object sync = new object();
     private static string nativeStamp, observing, buildState="idle", lastStatus;
     private static DateTime updated;
@@ -45,7 +45,7 @@ internal static class StudioHotReload
             }
             return Files.Contains("studio-hot.js") && Files.All(f => Present(Dist,f)) &&
                 Backend.All(f => Present(Modules,f)) &&
-                new[]{"index.html","app.js","draw.css","hot.js"}.All(f => Present(Path.Combine(Modules,"public"),f));
+                new[]{"index.html","app.js","draw.css","hot.js","private.html","private.js","private.css","private-hot.js"}.All(f => Present(Path.Combine(Modules,"public"),f));
         } catch { return false; }
     }
 

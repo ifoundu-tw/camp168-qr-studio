@@ -4,6 +4,31 @@ import {randomUUID} from 'node:crypto';
 
 const loginStates = new Set(['idle','waiting','connecting','ready','no-accounts','error']);
 const countFields = ['imported','excluded','participants','withAuthor','withName','withId','withLink','sameAccount'];
+let previousPrivate = '', privateTime = 0;
+export async function recordPrivateStatus(value) {
+  try {
+    if (!value || typeof value.ready !== 'boolean' || typeof value.readOnly !== 'boolean') return;
+    const summary = {ready:value.ready,readOnly:value.readOnly};
+    for (const key of ['tasks','active','draft','paused','blocked','done','failed','uncertain']) {
+      if (!Number.isInteger(value[key]) || value[key] < 0 || value[key] > 100000) return;
+      summary[key] = value[key];
+    }
+    const key = JSON.stringify(summary), now = Date.now();
+    if (key === previousPrivate && now-privateTime < 30000) return;
+    const root = process.env.LOCALAPPDATA;
+    if (!root || !isAbsolute(root) || /^[\\/]{2}/.test(root)) return;
+    const folder = join(root,'Camp168QrStudio','DrawDiagnostics');
+    await mkdir(folder,{recursive:true});
+    const stage = join(folder,randomUUID()+'.tmp');
+    try {
+      const candidate = process.env.CAMP168_DRAW_VERSION || '';
+      const version = /^\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,5}$/.test(candidate) ? candidate : 'unknown';
+      await writeFile(stage,JSON.stringify({schema:1,version,updatedAt:new Date(now).toISOString(),...summary}),{flag:'wx',mode:0o600});
+      await rename(stage,join(folder,'private.json'));
+      previousPrivate = key; privateTime = now;
+    } finally { await unlink(stage).catch(() => {}); }
+  } catch { /* Diagnostics never affect task execution. */ }
+}
 
 // Developer diagnostics: only the most recent connection state and a
 // validated version. Never serialize a roster, a header, an ID or a URL.

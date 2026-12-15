@@ -1,12 +1,13 @@
 import {createInterface} from 'node:readline';
 import {createMetaLogin} from './meta-login.mjs';
 import {dispatch} from './bridge.mjs';
-import {recordDiagnostics,recordChromeStatus} from './diagnostics.mjs';
+import {recordDiagnostics,recordChromeStatus,recordPrivateStatus} from './diagnostics.mjs';
 import {createReceiver} from './receiver.mjs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
+import {createPrivateTasks} from './private-tasks.mjs';
 
 // Only the already-running .15 development host needs this compatibility
 // path. Newer hosts copy the current verified folder in DrawConnection.
@@ -19,13 +20,24 @@ const legacySetup=developer && process.env.CAMP168_DRAW_VERSION==='2026.12.15.15
 // Private stdin/stdout of this instance only. Never log request contents.
 const login = createMetaLogin();
 const receiver = createReceiver();
+const privateTasks = createPrivateTasks({login});
+await privateTasks.init().catch(() => {});
 const lines = createInterface({input:process.stdin, crlfDelay:Infinity});
 process.stdout.on('error', () => process.exit(1));
 for await (const line of lines) {
   let request, result;
   try {
     request = JSON.parse(line);
-    if (request.path === '/chrome/start' && request.body?.copyDevExtension===true && legacySetup) {
+    if (typeof request.path === 'string' && request.path.startsWith('/private/')) {
+      try {
+        const action = request.path.slice('/private/'.length);
+        const data = action === 'status' ? await privateTasks.diagnostics()
+          : await privateTasks.dispatch(action,request.body ?? {});
+        result = {status:200,data};
+      } catch (error) {
+        result = {status:400,data:{error:typeof error?.message === 'string' ? error.message : '無法處理文章任務。'}};
+      }
+    } else if (request.path === '/chrome/start' && request.body?.copyDevExtension===true && legacySetup) {
       // Only the local setup button requests this. No path or argument comes
       // from the browser, and the network receiver has no clipboard action.
       try {
@@ -53,7 +65,9 @@ for await (const line of lines) {
     await recordDiagnostics(login,request,result);
   else if (developer && result.data?.state)
     await recordChromeStatus(result.data,receiver.diagnostics());
+  await recordPrivateStatus(await privateTasks.diagnostics());
   process.stdout.write(result.status + ' ' + JSON.stringify(result.data) + '\n');
 }
 await receiver.close();
+await privateTasks.close();
 login.close();

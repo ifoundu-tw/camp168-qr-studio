@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>臉書已私</title>
+  <link rel="stylesheet" href="/private.css">
+  <script src="/private.js" defer></script>
+</head>
+<body>
+<main id="private-app" aria-busy="true">
+  <header class="intro">
+    <div><h1>臉書已私</h1><p>指定貼文與關鍵字，私訊成功才留言「已私」。</p></div>
+    <span class="background-note">啟動後持續處理，切換工具也不會暫停</span>
+  </header>
+  <section class="auth-bar" aria-label="Facebook 授權">
+    <div><strong id="auth-label">正在讀取粉專授權…</strong><p id="auth-message" class="sub"></p></div>
+    <button id="authorize" type="button" disabled>重新授權 Facebook</button>
+  </section>
+  <p id="global-notice" class="notice" role="status" aria-live="polite" hidden></p>
+  <div class="workspace">
+    <aside class="sidebar card" aria-label="貼文任務">
+      <div class="bar"><h2>貼文任務</h2><span id="task-count" class="sub">0 個</span></div>
+      <nav id="task-list" aria-label="選擇任務"><p class="empty sub">正在讀取任務…</p></nav>
+      <form id="create-form">
+        <h3>新增貼文任務</h3>
+        <label for="create-name">任務名稱</label>
+        <input id="create-name" name="name" maxlength="80" required autocomplete="off" placeholder="例如：新品索取活動">
+        <label for="create-page">粉絲專頁</label>
+        <select id="create-page" name="pageId" required><option value="">請先授權粉專</option></select>
+        <label for="create-post">貼文網址或貼文 ID</label>
+        <input id="create-post" name="postInput" maxlength="2048" required autocomplete="off" spellcheck="false" placeholder="https://www.facebook.com/…">
+        <p id="create-error" class="field-error" role="alert" hidden></p>
+        <button id="create-task" type="submit" class="primary">建立草稿</button>
+        <p class="sub">建立後先設定私訊內容，再按「啟動任務」。</p>
+      </form>
+    </aside>
+    <section id="task-detail" class="detail card" aria-labelledby="task-title" hidden>
+      <div class="task-header bar">
+        <div class="task-heading"><h2 id="task-title"></h2><span id="task-status" class="badge"></span><span id="unsaved" class="badge warning" hidden>尚未儲存</span></div>
+        <div class="actions"><button id="task-check" type="button">立即檢查</button><button id="task-pause" type="button">暫停任務</button><button id="task-start" type="button" class="primary">啟動任務</button></div>
+      </div>
+      <dl class="task-meta">
+        <div><dt>粉專</dt><dd id="task-page"></dd></div>
+        <div><dt>貼文</dt><dd><a id="task-post-link" target="_blank" rel="noopener noreferrer" hidden>開啟貼文</a><span id="task-post-label"></span></dd></div>
+        <div><dt>上次檢查</dt><dd id="last-scan">尚未檢查</dd></div>
+        <div><dt>下次檢查</dt><dd id="next-scan">啟動後排程</dd></div>
+      </dl>
+      <p id="task-error" class="notice error" role="status" hidden></p>
+      <div class="metrics" aria-label="任務統計">
+        <div><strong id="count-total">0</strong><span>偵測留言</span></div>
+        <div><strong id="count-matched">0</strong><span>符合條件</span></div>
+        <div><strong id="count-done">0</strong><span>已完成</span></div>
+        <div><strong id="count-failed">0</strong><span>失敗</span></div>
+        <div><strong id="count-uncertain">0</strong><span>待確認</span></div>
+        <div><strong id="count-names">0</strong><span>待補姓名</span></div>
+      </div>
+      <div class="view-tabs" role="tablist" aria-label="任務內容">
+        <button id="settings-tab" type="button" role="tab" aria-selected="true" aria-controls="settings-panel">任務設定</button>
+        <button id="results-tab" type="button" role="tab" aria-selected="false" aria-controls="results-panel" tabindex="-1">處理紀錄</button>
+      </div>
+      <section id="settings-panel" role="tabpanel" aria-labelledby="settings-tab">
+        <form id="settings-form">
+          <fieldset id="settings-fields">
+            <div class="field-grid">
+              <div><label for="edit-name">任務名稱</label><input id="edit-name" maxlength="80" required autocomplete="off"></div>
+              <div><label for="edit-page">粉絲專頁</label><select id="edit-page" required></select></div>
+              <div class="wide"><label for="edit-post">貼文網址或貼文 ID</label><input id="edit-post" maxlength="2048" required autocomplete="off" spellcheck="false"></div>
+              <div><label for="edit-keyword">留言包含關鍵字</label><input id="edit-keyword" maxlength="200" value="有興趣" required></div>
+              <div><label for="edit-reply">私訊成功後公開回覆</label><input id="edit-reply" maxlength="1000" value="已私" required></div>
+            </div>
+            <div class="mode-field"><label for="edit-mode">私訊內容</label>
+            <select id="edit-mode"><option value="text">文字訊息</option><option value="image">單張圖片</option><option value="serial">每則留言一組序號</option></select></div>
+            <div id="text-fields"><label for="edit-message">訊息文字</label><textarea id="edit-message" rows="4" maxlength="2000" placeholder="輸入要傳給留言者的私訊內容"></textarea></div>
+            <div id="image-fields" hidden>
+              <label for="edit-image">選擇圖片</label><input id="edit-image" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="image-help">
+              <p id="image-help" class="sub">JPG、PNG 或 WebP，單張最多 2 MB。</p>
+              <div id="image-preview-wrap" class="image-preview" hidden><img id="image-preview" alt="將傳送的圖片預覽"><div><span id="image-name"></span><button id="clear-image" type="button" class="mini">移除圖片</button></div></div>
+            </div>
+            <div id="serial-fields" hidden>
+              <div class="field-grid">
+                <div><label for="edit-serials">序號清單（一行一組）</label><textarea id="edit-serials" rows="4" maxlength="300000" spellcheck="false" aria-describedby="serial-help"></textarea></div>
+                <div><label for="edit-template">序號訊息</label><textarea id="edit-template" rows="4" maxlength="2000" placeholder="您的序號是：{序號}" aria-describedby="serial-help"></textarea></div>
+              </div>
+              <p id="serial-help" class="sub">訊息需包含 {序號}。每組只配給一則留言；序號用完會暫停處理。</p>
+              <p id="serial-remaining" class="sub"></p>
+            </div>
+            <label class="check-label" for="edit-existing"><input id="edit-existing" type="checkbox">首次啟動時，也處理貼文已有的符合留言</label>
+            <p class="sub">預設只處理啟動後的新留言。</p>
+          </fieldset>
+          <div class="settings-footer"><p id="settings-help" class="sub"></p><button id="save-task" type="submit">儲存設定</button></div>
+          <p id="settings-error" class="field-error" role="alert" hidden></p>
+        </form>
+      </section>
+      <section id="results-panel" role="tabpanel" aria-labelledby="results-tab" hidden>
+        <div class="results-tools bar">
+          <div><label class="inline-label" for="result-filter">顯示</label><select id="result-filter"><option value="all">全部留言</option><option value="done">已完成</option><option value="pending">待處理</option><option value="failed">失敗</option><option value="uncertain">待確認</option><option value="names">待補姓名</option></select></div>
+          <div class="actions"><button id="enrich-names" type="button" class="mini">用 Chrome 補上姓名</button><button id="cancel-enrich" type="button" class="mini" hidden>取消接收</button></div>
+        </div>
+        <p id="names-help" class="sub">姓名待補不影響私訊與回覆；可選擇用 Chrome 擴充功能補上。</p>
+        <p id="enrich-status" class="sub" role="status" aria-live="polite" hidden></p>
+        <p id="uncertain-help" class="notice warning" hidden>「待確認」表示送出結果不明，系統不會自動重送。請開啟 Facebook 核對。</p>
+        <div class="table-wrap"><table><thead><tr><th scope="col">留言者與留言</th><th scope="col">處理狀態</th><th scope="col">說明</th></tr></thead><tbody id="comment-rows"></tbody></table><p id="results-empty" class="empty sub">啟動任務後，符合條件的留言會顯示在這裡。</p></div>
+        <div id="results-pager" class="pager" hidden><span id="result-count" class="sub"></span><div class="actions"><button id="result-prev" type="button" class="mini">上一頁</button><span id="result-page" class="sub"></span><button id="result-next" type="button" class="mini">下一頁</button></div></div>
+      </section>
+    </section>
+    <section id="welcome" class="card welcome" aria-labelledby="welcome-title"><div class="welcome-icon" aria-hidden="true">私</div><h2 id="welcome-title">一篇貼文，一個任務</h2><p>從左側建立草稿，選擇要傳送的文字、圖片或序號。</p><p class="sub">按「啟動任務」後才會開始私訊。私訊成功，才會在原留言回覆「已私」。</p></section>
+  </div>
+</main>
+</body>
+</html>

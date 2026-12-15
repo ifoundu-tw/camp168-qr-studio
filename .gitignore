@@ -2,3 +2,4 @@
 /.vs/
 *.exe
 *.nupkg
+/checks/*.png

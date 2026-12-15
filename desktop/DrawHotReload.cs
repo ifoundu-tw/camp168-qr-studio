@@ -16,10 +16,11 @@ internal static class DrawHotReload
 
     private static MemoryStream Text(string value) { return new MemoryStream(Encoding.UTF8.GetBytes(value)); }
 
-    private static string ScriptStamp() { return Stamp("index.html")+"-"+Stamp("app.js")+"-"+Stamp("hot.js"); }
+    private static string ScriptStamp() { return Stamp("index.html")+"-"+Stamp("app.js")+"-"+Stamp("hot.js")+"-"+Stamp("private.html")+"-"+Stamp("private.js")+"-"+Stamp("private-hot.js"); }
+    private static string CssStamp() { return Stamp("draw.css")+"-"+Stamp("private.css"); }
     internal static Stream Revision()
     {
-        return Text("{\"script\":\""+ScriptStamp()+"\",\"css\":\""+Stamp("draw.css")+"\",\"backend\":\""+StudioHotReload.BackendStamp()+"\"}");
+        return Text("{\"script\":\""+ScriptStamp()+"\",\"css\":\""+CssStamp()+"\",\"backend\":\""+StudioHotReload.BackendStamp()+"\"}");
     }
 
     private static string lastView;
@@ -98,11 +99,12 @@ internal static class DrawHotReload
 
     internal static Stream Open(string asset)
     {
-        if (!Enabled || (asset!="index.html" && asset!="draw.css" && asset!="app.js" && asset!="hot.js"))
+        if (!Enabled || (asset!="index.html" && asset!="draw.css" && asset!="app.js" && asset!="hot.js" &&
+            asset!="private.html" && asset!="private.css" && asset!="private.js" && asset!="private-hot.js"))
             throw new InvalidOperationException();
         string content = File.ReadAllText(Path.Combine(Root,asset),Encoding.UTF8);
-        if (asset=="index.html") {
-            var script="<script src=\"/hot.js\" defer data-script=\""+ScriptStamp()+"\" data-css=\""+Stamp("draw.css")+"\" data-backend=\""+StudioHotReload.BackendStamp()+"\"></script>";
+        if (asset=="index.html" || asset=="private.html") {
+            var script="<script src=\"/"+(asset=="private.html" ? "private-hot.js" : "hot.js")+"\" defer data-script=\""+ScriptStamp()+"\" data-css=\""+CssStamp()+"\" data-backend=\""+StudioHotReload.BackendStamp()+"\"></script>";
             content=content.Replace("</body>",script+"</body>");
         }
         return Text(content);

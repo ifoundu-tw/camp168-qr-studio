@@ -88,8 +88,8 @@ function Get-StudioPublishHash([string]$Native) {
     $draw=Join-Path $PSScriptRoot 'draw'
     $dist=Join-Path $project 'dist'
     $paths=@(Get-ChildItem -LiteralPath $dist -File -Recurse | Select-Object -ExpandProperty FullName)
-    foreach ($name in 'public/index.html','public/app.js','public/draw.css',
-        'host.mjs','bridge.mjs','meta-login.mjs','worker.mjs','diagnostics.mjs','receiver.mjs',
+    foreach ($name in 'public/index.html','public/app.js','public/draw.css','public/private.html','public/private.js','public/private.css',
+        'host.mjs','bridge.mjs','meta-login.mjs','worker.mjs','diagnostics.mjs','receiver.mjs','private-store.mjs','private-tasks.mjs','private-graph.mjs',
         'chrome/manifest.json','chrome/reader.js','chrome/ig-reader.js','chrome/popup.js','chrome/popup.html','chrome/popup.css','chrome/background.js') {
         $paths += [IO.Path]::GetFullPath((Join-Path $draw $name))
     }
@@ -120,10 +120,10 @@ function Assert-StudioResources([string]$Path) {
                 }
                 $name
             }
-            $required = @('studio.runtime.dll','studio.updater.exe','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
+            $required = @('studio.runtime.dll','studio.updater.exe','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css','draw.private.html','draw.private.js','draw.private.css',
                 'sdk.Microsoft.Web.WebView2.Core.dll','sdk.Microsoft.Web.WebView2.WinForms.dll','sdk.WebView2Loader.dll',
                 'sdk.LICENSE.txt','sdk.NOTICE.txt')
-            foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js') {
+            foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','private-store.mjs','private-tasks.mjs','private-graph.mjs','manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js') {
                 $required += "draw.$module","draw.hash.$module"
             }
             foreach ($name in $required) {

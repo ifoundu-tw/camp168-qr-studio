@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-15T23:51:32+08:00');
+  const publishedAt = Date.parse('2026-12-16T01:20:00+08:00');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '更新加入進度條與操作鎖定，殼層更新可自動重啟。'
+    '新增臉書已私文章任務，支援背景回覆與姓名補齊。'
   ];
 
   const version = globalThis.camp168AppVersion;

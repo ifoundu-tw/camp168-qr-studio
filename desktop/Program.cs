@@ -428,6 +428,7 @@ internal sealed partial class StudioForm : Form
     internal async Task ActivateSurface(string navigation)
     {
         Program.Active = true;
+        StartPrivateTasks();
         // A live shell from before the update delegate was introduced can
         // reach the same safe point without closing the existing window.
         if (UpdateRequest == null && !pluginChecked) await PreparePlugin();
@@ -469,6 +470,7 @@ internal sealed partial class StudioForm : Form
             if (momoCancellation != null) momoCancellation.Cancel();
             if (splitCancellation != null) splitCancellation.Cancel();
             ClearConversionUpload();
+            privateTaskLifetime.Cancel();
             CloseDraw();
             if (shellIcon != null) { shellIcon.Dispose(); shellIcon = null; }
             loaded.TrySetResult(false);

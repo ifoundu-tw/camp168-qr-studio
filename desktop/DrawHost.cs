@@ -13,6 +13,22 @@ internal sealed partial class StudioForm
     private const string DrawOrigin = "https://draw.camp168-qr.local";
     private readonly DrawConnection draw = new DrawConnection();
     private void CloseDraw() { draw.Dispose(); }
+    private bool privateTasksStarted;
+    private readonly CancellationTokenSource privateTaskLifetime = new CancellationTokenSource();
+    private void StartPrivateTasks()
+    {
+        if (privateTasksStarted || IsDisposed) return;
+        privateTasksStarted = true;
+        // The task scheduler belongs to the app, independent of either iframe.
+        Task.Run(async delegate {
+            while (!privateTaskLifetime.IsCancellationRequested) {
+                try { await draw.RequestAsync("{\"path\":\"/private/status\",\"body\":{}}"); }
+                catch { /* Recover a stopped helper on the next background check. */ }
+                try { await Task.Delay(30000,privateTaskLifetime.Token); }
+                catch (OperationCanceledException) { break; }
+            }
+        });
+    }
 
     // The isolated child frame never receives the desktop file-operation bridge.
     // Only the named resources and JSON actions below exist on this virtual host.
@@ -50,12 +66,13 @@ internal sealed partial class StudioForm
                 return;
             }
             if (request.Method == "GET" && (path == "/" || path == "/app.js" || path == "/draw.css" ||
-                (path == "/hot.js" && DrawHotReload.Enabled)))
+                path == "/private.html" || path == "/private.js" || path == "/private.css" ||
+                ((path == "/hot.js" || path == "/private-hot.js") && DrawHotReload.Enabled)))
             {
                 var asset = path == "/" ? "index.html" : path.Substring(1);
                 var headers = "Content-Type: " + ContentType(asset) + "\r\n" + common +
                     "\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-                    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://camp168-qr.local";
+                    "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors https://camp168-qr.local";
                 var resource = DrawHotReload.Enabled ? DrawHotReload.Open(asset) : Program.OpenResource("draw." + asset);
                 args.Response = env.CreateWebResourceResponse(resource,200,"OK",headers);
                 return;
@@ -78,7 +95,7 @@ internal sealed partial class StudioForm
             string payload;
             using (var input = new StreamReader(request.Content,Encoding.UTF8))
             {
-                var buffer = new char[8193];
+                var buffer = new char[path.StartsWith("/private/",StringComparison.Ordinal) ? 4 * 1024 * 1024 + 1 : 8193];
                 int n = input.ReadBlock(buffer,0,buffer.Length);
                 if (n == buffer.Length) throw new InvalidDataException();
                 payload = new string(buffer,0,n);
@@ -136,6 +153,9 @@ internal sealed partial class StudioForm
             case "/chrome/start": case "/chrome/poll": case "/chrome/close": case "/chrome/folder": case "/chrome/setup":
             case "/api/meta": case "/meta-login/state": case "/meta-login/save":
             case "/meta-login/clear": case "/meta-login/begin": case "/meta-login/cancel": return true;
+            case "/private/state": case "/private/list": case "/private/create": case "/private/update":
+            case "/private/start": case "/private/pause": case "/private/check": case "/private/enrich":
+            case "/private/retry": return true;
             default: return false;
         }
     }
@@ -208,7 +228,7 @@ internal sealed class DrawConnection : IDisposable
             host = Path.Combine(StudioHotReload.Modules,"host.mjs");
         } else {
             host = PrepareAsset("host.mjs",false);
-            foreach (var module in new[]{"bridge.mjs","worker.mjs","meta-login.mjs","diagnostics.mjs","receiver.mjs"}) PrepareAsset(module,false);
+            foreach (var module in new[]{"bridge.mjs","worker.mjs","meta-login.mjs","diagnostics.mjs","receiver.mjs","private-store.mjs","private-tasks.mjs","private-graph.mjs"}) PrepareAsset(module,false);
         }
         var info = new ProcessStartInfo(node, "--no-warnings \"" + host + "\"") {
             WorkingDirectory = Path.GetDirectoryName(host), UseShellExecute = false, CreateNoWindow = true,

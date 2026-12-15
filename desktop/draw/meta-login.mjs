@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {execFile} from 'node:child_process';
 import {access as configAccess, mkdir as configMkdir, readFile as configRead, writeFile as configWrite, rename as configRename, unlink as configUnlink} from 'node:fs/promises';
 import {join as configJoin} from 'node:path';
+import {createPrivateCredentialStore, validPrivateCredential} from './private-store.mjs';
 
 const metaRedirect = 'http://localhost:8788/meta/callback';
 const metaVersion = 'v27.0';
@@ -57,6 +58,7 @@ export function createSettingsStore(directory = process.env.LOCALAPPDATA &&
     configJoin(process.env.LOCALAPPDATA, 'SocialDraw')) {
   const file = directory && configJoin(directory, 'meta-login.dpapi');
   return {
+    directory,
     async exists() {
       if (!file) return false;
       return configAccess(file).then(() => true, () => false);
@@ -184,7 +186,8 @@ async function discoverAssets(token, {appId, secret}) {
   throw new Error('Meta 帳號清單未完整載入，請縮小授權資產範圍再試。');
 }
 
-export function createMetaLogin(settings = createSettingsStore()) {
+export function createMetaLogin(settings = createSettingsStore(), options = {}) {
+  const credentials = options.credentialStore || createPrivateCredentialStore({directory:settings.directory});
   let callbackServer;
   let expiryTimer;
   let attempt;
@@ -192,6 +195,37 @@ export function createMetaLogin(settings = createSettingsStore()) {
   let assets = new Map();
   let status = 'idle';
   let message = '';
+  let savedCredentials;
+  let loadingCredentials;
+  let credentialEpoch = 0;
+  let clearingCredentials = false;
+
+  async function savedPages(refresh = false) {
+    if (refresh || !savedCredentials) {
+      if (!loadingCredentials) {
+        const epoch = credentialEpoch;
+        loadingCredentials = credentials.load().then(value => {
+          if (epoch === credentialEpoch && !clearingCredentials) savedCredentials = value || {version:1, pages:{}};
+          return savedCredentials;
+        }).finally(() => { loadingCredentials = undefined; });
+      }
+      await loadingCredentials;
+    }
+    return savedCredentials;
+  }
+
+  async function refreshSavedPages(found, serial) {
+    // Explicit OAuth Page selections survive restart. A narrower subsequent
+    // authorization refreshes those Pages without deleting earlier selections.
+    if (sequence !== serial || ![...found.values()].some(item => item.platform === 'fb')) return;
+    savedCredentials = await credentials.update(current => {
+      if (sequence !== serial) return;
+      for (const item of found.values()) {
+        if (item.platform === 'fb') current.pages[item.id] = validPrivateCredential(item.id, item);
+      }
+      return current;
+    });
+  }
 
   function stopCallback() {
     clearTimeout(expiryTimer);
@@ -206,9 +240,10 @@ export function createMetaLogin(settings = createSettingsStore()) {
   }
 
   async function state() {
+    const saved = await savedPages();
     return {status, message, configured:await settings.exists(), redirectUri:metaRedirect, assets:[...assets.values()].map(
       ({platform,id,name}) => ({platform,id,name})
-    )};
+    ), savedAssets:Object.values(saved.pages).map(({platform,id,name}) => ({platform,id,name}))};
   }
 
   function finishPage(res, ok, hasAccounts = true) {
@@ -244,6 +279,8 @@ export function createMetaLogin(settings = createSettingsStore()) {
       });
       if (!exchange.access_token) throw new Error('Meta 沒有核發存取權杖。');
       const {found, note} = await discoverAssets(exchange.access_token, current);
+      if (sequence !== current.serial) return finishPage(res, false);
+      await refreshSavedPages(found, current.serial);
       if (sequence !== current.serial) return finishPage(res, false);
       assets = found;
       status = found.size ? 'ready' : 'no-accounts';
@@ -310,10 +347,34 @@ export function createMetaLogin(settings = createSettingsStore()) {
       await settings.save(validSettings(input));
     },
     async clear() {
-      await settings.clear();
       close();
+      credentialEpoch++;
+      clearingCredentials = true;
+      savedCredentials = {version:1, pages:{}};
+      await credentials.clear();
+      await settings.clear();
+      savedCredentials = {version:1, pages:{}};
+      clearingCredentials = false;
     },
     getAsset(platform, id) { return assets.get(platform + ':' + id); },
+    async savePrivateCredential(pageId, input) {
+      if (clearingCredentials) throw new Error('本機授權正在清除，請完成後重新授權。');
+      const item = validPrivateCredential(pageId, input);
+      const epoch = credentialEpoch;
+      const saved = await credentials.update(current => {
+        current.pages[pageId] = item;
+        return current;
+      });
+      if (epoch === credentialEpoch && !clearingCredentials) savedCredentials = saved;
+    },
+    async getPrivateAsset(pageId) {
+      if (typeof pageId !== 'string' || !idOnly.test(pageId)) throw new Error('請選擇有效的 Facebook 粉專授權。');
+      if (clearingCredentials) return undefined;
+      const epoch = credentialEpoch;
+      const item = (await savedPages(true)).pages[pageId];
+      if (epoch !== credentialEpoch || clearingCredentials) return undefined;
+      return item ? {...item} : undefined;
+    },
     close
   };
 }
