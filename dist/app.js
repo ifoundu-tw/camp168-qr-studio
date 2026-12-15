@@ -728,4 +728,10 @@
   syncSettings();
   refreshTemplates();
   refreshItems();
+  globalThis.CampStudioHot?.guard('codes', () =>
+    !busy && !desktopRequests.size && !inputBlocked && !$('fileList').childElementCount &&
+    $('stage').dataset.verification !== 'pending' && !settings.logo &&
+    (!barcodeImport || (barcodeImport.rows.length === 1 && barcodeImport.rows[0] === barcodeImport.input)) &&
+    JSON.stringify(settings) === JSON.stringify(core.presetAt(0)) &&
+    JSON.stringify(barcodeStyle) === JSON.stringify(barcodeDefaults));
 })();

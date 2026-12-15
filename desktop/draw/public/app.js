@@ -1,0 +1,1015 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const labels = {fb: 'Facebook', ig: 'Instagram'};
+const state = {fb: newActivity('comment'), ig: newActivity('account')};
+const methods = {fb:'free', ig:'key'};
+const tokens = new Map();
+let authorizedAssets = [];
+let loginStatus = 'idle';
+let loginConfigured = false;
+let loginBusy = false;
+let authPoll;
+let platform = 'fb';
+let busy = false;
+let receiving = false;
+let pollTimer;
+let receiverGeneration = 0;
+
+function newActivity(entryMode) {
+  return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', draw: null, page: 0};
+}
+
+const active = () => state[platform];
+
+function mentions(text, author) {
+  const found = new Set();
+  const pattern = /(?:^|[^\p{L}\p{N}_.@])@([a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?)(?![a-z0-9_@]|\.[a-z0-9_.@])/giu;
+  for (const match of text.matchAll(pattern)) {
+    const name = match[1].toLowerCase();
+    if (name !== author.toLowerCase() && !name.includes('..')) found.add(name);
+  }
+  return found;
+}
+
+function tagTotal(row) {
+  if (platform === 'ig') return mentions(row.text, row.name || '').size;
+  if (Number.isInteger(row.tagCount)) return row.tagCount;
+  const normalize = text => text.normalize('NFKC').trim().toLowerCase();
+  const own = new Set([normalize(row.name || ''),normalize((row.account || '').replace(/^fb:/,''))]);
+  const tags = new Set();
+  for (const hit of normalize(row.text).matchAll(/(?:^|[^\p{L}\p{N}_.@])@([\p{L}\p{N}_]+(?:[.][\p{L}\p{N}_]+)*)/gu)) {
+    if (!own.has(hit[1])) tags.add(hit[1]);
+  }
+  return tags.size;
+}
+
+function minimumMentions(activity) {
+  const value = activity.mentionMinimum.trim().normalize('NFKC');
+  if (value === '') return 0;
+  const count = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
+function qualified(activity) {
+  const minimum = minimumMentions(activity);
+  const exact = activity.commentMode === 'exact';
+  const phrase = activity.phrase.trim();
+  if (minimum === null || (exact && !phrase)) return [];
+
+  const byComment = activity.entryMode === 'comment';
+  const seenAccounts = new Set();
+  const entries = [];
+  for (const [index, comment] of activity.comments.entries()) {
+    if (platform === 'fb' && comment.byPage) continue;
+    if (!byComment && (!comment.account || seenAccounts.has(comment.account))) continue;
+    if (exact && phrase !== comment.text.trim()) continue;
+    const tagCount = tagTotal(comment);
+    if (tagCount < minimum) continue;
+    if (!byComment) seenAccounts.add(comment.account);
+    entries.push({...comment, tagCount, importNumber:index + 1});
+  }
+  return entries;
+}
+
+function randomBelow(limit) {
+  const sample = new Uint32Array(1);
+  const ceiling = Math.floor(2 ** 32 / limit) * limit;
+  do { crypto.getRandomValues(sample); } while (sample[0] >= ceiling);
+  return sample[0] % limit;
+}
+
+function shuffled(rows) {
+  const result = rows.map(comment => ({...comment, status: 'pending'}));
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = randomBelow(i + 1);
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function safeLink(value) {
+  try {
+    const url = new URL(value);
+    const hosts = ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'fb.watch', 'instagram.com', 'www.instagram.com','m.instagram.com'];
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port && hosts.includes(url.hostname) ? url.href : '';
+  } catch { return ''; }
+}
+
+const commentIdPattern = /^(?:\d+_)?(\d+)$/;
+
+function facebookCommentBase(postLink) {
+  if (!postLink) return null;
+  const link = safeLink(postLink);
+  if (!link) return null;
+  const url = new URL(link);
+  if (!['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com'].includes(url.hostname)) return null;
+  if (!/\/(?:posts|videos|photos|reel)\/[^/]+\/?$|^\/(?:permalink\.php|story\.php|photo(?:\.php)?|watch)\/?$/i.test(url.pathname)) return null;
+  return url;
+}
+
+function facebookCommentLink(postLink, id) {
+  const commentId = commentIdPattern.exec(id ?? '')?.[1];
+  const url = commentId && facebookCommentBase(postLink);
+  if (!url) return '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (!['story_fbid','fbid','id','v'].includes(key)) url.searchParams.delete(key);
+  }
+  url.hash = '';
+  url.searchParams.set('comment_id', commentId);
+  return url.href;
+}
+
+function providedCommentLink(row) {
+  if (platform !== 'fb' || !row.commentLink) return '';
+  const link = safeLink(row.commentLink);
+  return link && /^(?:(?:www|m|web)\.)?facebook\.com$/.test(new URL(link).hostname) ? link : '';
+}
+
+function authorProfileLink(row) {
+  if (platform !== 'fb' || active().source?.chrome !== true || !row.name || typeof row.profileUrl !== 'string') return '';
+  return checkedProfile(row.profileUrl);
+}
+
+function checkedProfile(value) {
+  const link = safeLink(value);
+  if (!link) return '';
+  const url = new URL(link);
+  if (!/^(?:(?:www|m|web)\.)?facebook\.com$/.test(url.hostname) || url.hash) return '';
+  if (url.pathname === '/profile.php') return /^\?id=\d+$/.test(url.search) ? link : '';
+  if (url.search || !/^\/[a-z0-9][a-z0-9._-]*\/?$/i.test(url.pathname) ||
+      /(?:\.php|^\/(?:login|logout|checkpoint|dialog|groups|posts|share|reel|watch|friends|messages|settings|help|search))\/?$/i.test(url.pathname)) return '';
+  return link;
+}
+
+function originalLink(row) {
+  if (platform !== 'fb') return '';
+  return providedCommentLink(row) || facebookCommentLink(active().source?.link, row.commentId);
+}
+
+function linkSource(row) {
+  if (!originalLink(row)) return '未取得原留言連結';
+  if (!providedCommentLink(row)) return '依留言 ID 組成，需核對';
+  return active().source?.chrome ? 'Facebook（Chrome）' : 'Facebook';
+}
+
+function showCandidateLink(row) {
+  const link = originalLink(row);
+  $('candidate-no-link').hidden = platform !== 'fb' || !row.commentId || Boolean(link);
+  const anchor = $('candidate-link');
+  anchor.hidden = !link;
+  if (link) {
+    anchor.href = link;
+    anchor.textContent = providedCommentLink(row) ? '在 Facebook 開啟這則留言' : '以留言 ID 嘗試定位原留言';
+  } else anchor.removeAttribute('href');
+}
+
+function authorReport(stats) {
+  if (!stats) return '';
+  // Whitelist aggregate fields. Never export raw input, identifiers or tokens.
+  const lines = [
+    'Facebook Graph API ' + stats.version + ' · ' + (stats.pageLogin ? '瀏覽器授權取得粉專權杖' : '手動輸入權杖，類型未驗證'),
+    stats.usedFallback ? 'Meta 拒絕部分欄位，已改用基本欄位。' : '已要求作者姓名、帳號 ID 與原留言連結。',
+    '匯入 ' + stats.imported + ' 則，排除可辨識的粉專留言 ' + stats.excluded + ' 則。',
+    '以下統計其餘 ' + stats.participants + ' 則，尚未套用抽獎條件。',
+    '有作者欄位 ' + stats.withAuthor + ' 則，有帳號 ID ' + stats.withId + ' 則。',
+    '直接提供姓名 ' + stats.withName + ' 則，同帳號補全 ' + stats.sameAccount + ' 則。',
+    '可用的原留言網址 ' + stats.withLink + ' 則，不含依 ID 組成的連結。'
+  ];
+  if (stats.withName < stats.participants) lines.push('請管理員核對粉專授權與「商家資產用戶個人檔案存取權限」審查狀態。匯入結果無法單獨判斷缺漏原因。');
+  return lines.join('\n');
+}
+
+function nameSource(row) {
+  if (!row.name) return 'Facebook 未提供';
+  if (active().source?.chrome) return 'Facebook（Chrome）';
+  if (row.nameFromAccount) return '同一 Facebook 帳號';
+  if (row.commentId) return 'Facebook';
+  return active().source?.demo ? '示範資料' : labels[platform];
+}
+
+function nameLabel(row) {
+  // Never turn a comment ID or a display name into a profile URL.
+  const profile = authorProfileLink(row);
+  const link = profile || (row.name && providedCommentLink(row));
+  const label = document.createElement(link ? 'a' : 'span');
+  label.textContent = displayName(row);
+  if (link) {
+    label.href = link;
+    label.target = '_blank';
+    label.rel = 'noopener noreferrer';
+    label.title = profile ? '在 Facebook 開啟留言者的個人檔案' : '在 Facebook 開啟這則原留言';
+    label.setAttribute('aria-label', row.name + (profile ? '，在 Facebook 開啟個人檔案' : '，在 Facebook 開啟原留言'));
+  } else if (platform === 'fb' && !row.name) label.className = 'missing';
+  return label;
+}
+
+function addPerson(target, row) {
+  const container = document.createElement('div');
+  container.className = 'person';
+  container.append(nameLabel(row));
+  if (platform === 'fb' && row.nameFromAccount && row.name) {
+    const source = document.createElement('span');
+    source.className = 'tag';
+    source.textContent = nameSource(row);
+    container.append(source);
+  }
+  target.append(container);
+}
+
+function addCommentLink(target, row) {
+  const link = originalLink(row);
+  if (!link) {
+    if (platform === 'fb' && row.commentId) {
+      const note = document.createElement('small');
+      note.style.display = 'block';
+      note.textContent = '未取得原留言連結';
+      target.append(note);
+    }
+    return;
+  }
+  const anchor = document.createElement('a');
+  anchor.href = link;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.className = 'comment-link';
+  anchor.textContent = providedCommentLink(row) ? '開啟原留言' : '以留言 ID 嘗試定位';
+  target.append(anchor);
+}
+
+function say(message, error = false) {
+  $('notice').textContent = message;
+  $('notice').classList.toggle('error', error);
+}
+
+function drawBlocker(activity, eligible, want, invalidMentions) {
+  if (busy) return '請等目前的載入作業完成。';
+  if (activity.draw) return '候選順序已固定。';
+  if (!activity.comments.length) return '請先匯入貼文留言。';
+  if (invalidMentions) return '請修正最少標註人數。';
+  if (activity.commentMode === 'exact') {
+    if (!activity.phrase.trim()) return '請輸入指定留言文字。';
+    if (!eligible) return '目前沒有可抽選的留言符合指定文字。請核對文字和標點，或依活動規則選「有留言即可」。';
+  }
+  if (!eligible) return '目前沒有可抽選的留言，請核對抽獎條件。';
+  if (!Number.isInteger(want) || want < 1 || want > 1000) return '請填入 1 到 1000 的整數作為得獎名額。';
+  if (want > eligible) return '得獎名額不可超過抽獎名單中的 ' + eligible + ' 筆。';
+  return '';
+}
+
+// Only switch the import controls. The roster, draft fields and draw stay
+// with their platform, including when adding names to an existing API import.
+function renderMethod() {
+  const free = platform === 'fb' && methods[platform] === 'free';
+  $('method-free').hidden = platform !== 'fb';
+  $('method-free').setAttribute('aria-pressed', String(free));
+  $('method-key').setAttribute('aria-pressed', String(!free));
+  $('free-panel').hidden = !free;
+  $('key-panel').hidden = free;
+  $('method-free').disabled = $('method-key').disabled = busy || loginBusy;
+}
+
+function selectMethod(method) {
+  if (busy || loginBusy || platform !== 'fb' || method === methods[platform]) return;
+  methods[platform] = method;
+  say('');
+  renderMethod();
+  syncReceiver();
+}
+
+function render() {
+  renderMethod();
+  const activity = active();
+  const draw = activity.draw;
+  const entries = draw?.rows ?? qualified(activity);
+  const eligible = entries.length;
+  const byComment = activity.entryMode === 'comment';
+  const want = Number(activity.quantity);
+  const invalidMentions = minimumMentions(activity) === null;
+  const unknown = activity.comments.filter(row => !row.account).length;
+  const excludedPage = platform === 'fb' ? activity.comments.filter(row => row.byPage).length : 0;
+  $('meta-cancel').hidden = !tokens.size && !['waiting','connecting','ready','no-accounts'].includes(loginStatus);
+  $('fb').setAttribute('aria-pressed', String(platform === 'fb'));
+  $('ig').setAttribute('aria-pressed', String(platform === 'ig'));
+  $('phrase-rule').hidden = activity.commentMode !== 'exact';
+  $('fb-entry-rule').hidden = platform !== 'fb';
+  $('entry-mode').value = activity.entryMode;
+  $('entry-help').textContent = byComment
+    ? '符合條件的留言各算一次，沒有帳號 ID 也可參加。同一人留言多次會有多次機會。'
+    : '只納入可辨識帳號的留言，同一帳號只算一次。';
+  $('interaction-rules').hidden = platform !== 'fb';
+  for (const field of checks) {
+    const input = $('require-' + field);
+    input.checked = activity[field];
+    input.disabled = busy || Boolean(draw);
+  }
+  $('mention-minimum').setAttribute('aria-invalid', String(invalidMentions));
+  $('mention-help').textContent = invalidMentions
+    ? '請輸入 0 或正整數，留空則不限制。'
+    : platform === 'ig' ? '同一則留言中不重複的 @帳號，不含自己。'
+    : '每則留言依標註連結計算，沒有連結時辨識 @帳號。重複及自己不計。金鑰僅能核對文字。';
+  $('access-label').textContent = labels[platform] + (tokens.has(platform) ? ' 權杖已設定' : ' 存取權杖設定');
+  $('token-help').textContent = platform === 'fb'
+    ? '請用粉專的 Page Access Token，關閉小工具後即清除。若使用 App Secret，請改用上方的首次設定。'
+    : '使用 Instagram Login 核發的商業帳號權杖，需有 instagram_business_basic 與 instagram_business_manage_comments 權限。';
+  $('count').textContent = activity.comments.length;
+  $('eligible').textContent = eligible;
+  $('eligible-label').textContent = byComment ? '可抽選的留言' : '符合條件的帳號';
+  $('unknown').textContent = unknown;
+  $('excluded-page').hidden = excludedPage === 0;
+  $('excluded-page').textContent = excludedPage ? '已排除粉專自己留下的 ' + excludedPage + ' 則留言。' : '';
+  const missing = entries.filter(row => !row.name).length;
+  $('name-help').hidden = platform !== 'fb' || !eligible;
+  $('name-help').classList.toggle('ok', !missing);
+  if (platform === 'fb' && eligible && missing === eligible) {
+    const direct = entries.filter(row => row.commentLink).length;
+    const viaId = facebookCommentBase(activity.source?.link)
+      ? entries.filter(row => !row.commentLink && commentIdPattern.test(row.commentId)).length : 0;
+    $('name-help').textContent = '可抽選的 ' + eligible + ' 則留言都未取得姓名。可用的原留言連結有 ' + direct + ' 則。' +
+      (viaId ? '另有 ' + viaId + ' 則可用留言 ID 嘗試定位。' : '') +
+      '切回「免金鑰」即可自動接收 Chrome 傳送的同篇留言，核對姓名和個人檔案。';
+  } else {
+    $('name-help').textContent = '可抽選的 ' + eligible + ' 則留言中，' +
+      (missing ? (eligible - missing) + ' 則已有姓名，' + missing + ' 則 Facebook 未提供姓名。'
+        : '每則都已有姓名。');
+  }
+  $('author-diagnostics').hidden = !activity.source?.authorStats;
+  $('author-report').textContent = authorReport(activity.source?.authorStats);
+  $('source').textContent = activity.source ? '目前資料：' + activity.source.title : '';
+  const link = safeLink(activity.source?.link);
+  $('post-link').hidden = !link;
+  $('post-link').href = link || '#';
+  $('chrome-import').hidden = platform !== 'fb';
+  $('chrome-start').hidden = receiving;
+  $('chrome-stop').hidden = !receiving;
+  for (const id of ['chrome-start','chrome-folder','chrome-setup-start']) {
+    $(id).disabled = busy || Boolean(draw) || platform !== 'fb';
+  }
+  for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
+    $(id).disabled = busy || (Boolean(draw) && !['fb','ig','post-url','import-url'].includes(id));
+  }
+  const editingLogin = busy || Boolean(draw) || loginBusy || ['waiting','connecting'].includes(loginStatus);
+  if (loginBusy) $('fb').disabled = $('ig').disabled = $('meta-cancel').disabled = true;
+  for (const id of ['meta-connect','meta-save','meta-clear','meta-app-id','meta-config-id','meta-app-secret']) {
+    $(id).disabled = editingLogin;
+  }
+  $('meta-clear').hidden = !loginConfigured;
+  $('meta-load').disabled ||= !activity.assetId;
+  $('import').disabled ||= !$('post').value;
+  $('meta-setup-label').textContent = loginConfigured ? '管理本機授權設定' : '首次設定（應用程式金鑰）';
+  const blocked = drawBlocker(activity, eligible, want, invalidMentions);
+  $('draw').disabled = Boolean(blocked);
+  $('draw-help').textContent = blocked;
+  $('selection').hidden = activity.posts.length === 0;
+  $('review-actions').hidden = !draw;
+  const preview = !draw && platform === 'fb' && eligible > 0;
+  $('export-preview').hidden = !preview;
+  $('table').hidden = !draw && !preview;
+  $('review-title').textContent = preview ? '抽獎名單預覽' : '候選人與資格核對';
+  $('name-column').textContent = platform === 'fb' ? '姓名' : '帳號';
+  const rows = $('rows');
+  rows.replaceChildren();
+  $('candidate').hidden = true;
+  $('candidate-name').replaceChildren();
+  $('winner-list').replaceChildren();
+  $('winner-section').hidden = true;
+  if (!draw && !preview) {
+    $('review-summary').textContent = '抽獎後會顯示候選順序與核對狀態。';
+    return;
+  }
+  const confirmed = entries.filter(row => row.status === 'pass');
+  const winners = confirmed.length;
+  $('winner-section').hidden = !winners;
+  for (const row of confirmed) {
+    const item = document.createElement('li');
+    addPerson(item, row);
+    addCommentLink(item, row);
+    $('winner-list').append(item);
+  }
+  const pending = entries.findIndex(row => row.status === 'pending');
+  const complete = draw && winners === draw.want;
+  const current = !complete && pending >= 0 ? draw.rows[pending] : null;
+  $('review-summary').textContent = preview ? '依匯入順序列出符合條件的留言。抽出候選人後才會隨機排序。' :
+    '已確認 ' + winners + '／' + draw.want + ' 位得獎者 · ' +
+    (complete ? '名額已滿' : current ? '請開啟活動貼文，核對下列候選人。' : '候選人已全部核對，剩餘名額從缺。');
+  $('candidate').hidden = !current;
+  if (current) {
+    $('candidate-name').replaceChildren('候選 ' + (pending + 1) + ' · ', nameLabel(current));
+    $('candidate-comment').textContent = current.text;
+    showCandidateLink(current);
+    reviewControls(activity,current);
+  }
+  $('undo').disabled = !draw || !entries.some(row => row.status !== 'pending');
+  const pageSize = 20;
+  const pages = Math.ceil(entries.length / pageSize);
+  activity.page = Math.min(activity.page, pages - 1);
+  $('pager').hidden = pages <= 1;
+  $('prev').disabled = activity.page === 0;
+  $('next').disabled = activity.page + 1 === pages;
+  $('page').textContent = (activity.page + 1) + '／' + pages + ' 頁';
+  const first = pageSize * activity.page;
+  for (const [offset, row] of entries.slice(first, first + pageSize).entries()) {
+    const i = first + offset;
+    const tr = rows.insertRow();
+    tr.insertCell().textContent = i + 1;
+    addPerson(tr.insertCell(), row);
+    const message = tr.insertCell();
+    message.textContent = row.text;
+    addCommentLink(message, row);
+    if (minimumMentions(activity) > 0) {
+      const info = document.createElement('div');
+      info.className = 'sub';
+      info.textContent = 'TAG ' + row.tagCount + ' 人';
+      message.append(info);
+    }
+    const cell = tr.insertCell();
+    cell.textContent = preview ? '可抽選' : statusLabel(row, complete, i === pending);
+    cell.className = row.status === 'pass' ? 'win' : row.status === 'fail' ? 'fail' : '';
+  }
+}
+
+function displayName(row) {
+  const name = row.name;
+  if (name) return (platform === 'ig' ? '@' : '') + name;
+  if (platform === 'ig') return row.account || 'Instagram 未提供帳號';
+  return 'Facebook 未提供姓名（匯入第 ' + row.importNumber + ' 則留言）';
+}
+
+function statusLabel(row, complete, next) {
+  if (row.status === 'pass') return '確認得獎';
+  if (row.status === 'fail') return '已遞補';
+  return complete ? '備取未核對' : next ? '待核對' : '候選待命';
+}
+
+function refreshPosts() {
+  $('post').replaceChildren(new Option('請選擇貼文', ''), ...active().posts.map(post => new Option(post.title, post.id)));
+}
+
+function selectPlatform(next) {
+  if (platform === next) return;
+  platform = next;
+  $('token').value = '';
+  $('post-url').value = '';
+  $('access').open = false;
+  $('post-id').value = '';
+
+  $('comment-mode').value = active().commentMode;
+  $('phrase').value = active().phrase;
+  $('mention-minimum').value = active().mentionMinimum;
+  $('quantity').value = active().quantity;
+  refreshPosts();
+  refreshAssets();
+  say('');
+  render();
+  syncReceiver();
+}
+
+async function api(action, input = {}) {
+  const activity = active();
+  const assetId = activity.assetId;
+  const token = $('token').value.trim() || (!assetId && tokens.get(platform));
+  if (platform === 'fb' && typeof token === 'string' && /^[a-f0-9]{32}$/i.test(token)) {
+    $('token').value = '';
+    $('meta-setup').open = true;
+    return say('這看起來像 App Secret。請使用上方首次設定，或在權杖欄輸入粉專的 Page Access Token。', true);
+  }
+  if (!token && !assetId) {
+    if (loginConfigured) return say('請先在瀏覽器授權，並回到抽獎台選擇粉專或帳號。', true);
+    say('請先登入授權並選擇帳號，或貼上權杖後再匯入。', true);
+    $('access').open = true;
+    $('token').focus();
+    return;
+  }
+  busy = true;
+  say(action === 'posts' ? '正在載入貼文…' : '正在匯入留言…');
+  render();
+  try {
+    const response = await fetch('/api/meta', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', ...(token ? {Authorization:'Bearer ' + token} : {'X-Draw-Meta':'1'})},
+      body: JSON.stringify({platform, action, assetId, ...input}),
+      signal: AbortSignal.timeout(120000)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '無法讀取 Meta 資料。');
+    if (token) tokens.set(platform, token);
+    $('token').value = '';
+    if (action === 'posts') {
+      activity.posts = result.posts;
+      refreshPosts();
+      say(result.posts.length ? '已載入 ' + result.posts.length + ' 則貼文。' : '找不到已發布貼文。');
+    } else {
+      chromeStatus();
+      activity.source = {...result.post, authorStats:result.authorStats};
+      activity.comments = result.comments;
+      activity.page = 0;
+      $('access').open = false;
+      say('已匯入 ' + result.comments.length + ' 則留言。');
+    }
+  } catch (error) {
+    say(error.message || '連線失敗，請稍後重試。', true);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function refreshAssets() {
+  const options = authorizedAssets.filter(asset => asset.platform === platform);
+  const activity = active();
+  if (activity.assetId && !options.some(asset => asset.id === activity.assetId)) {
+    activity.assetId = '';
+    activity.posts = [];
+    refreshPosts();
+  }
+  const label = platform === 'fb' ? '請選擇粉專' : '請選擇 Instagram 帳號';
+  $('meta-asset-label').textContent = label;
+  $('meta-asset').replaceChildren(new Option(label, ''), ...options.map(asset => new Option(asset.name, asset.id)));
+  $('meta-asset').value = activity.assetId;
+  $('meta-account').hidden = options.length === 0;
+}
+
+async function localRequest(path, data = {}) {
+  const response = await fetch(path, {
+    method:'POST', headers:{'Content-Type':'application/json','X-Draw-Meta':'1'},
+    body:JSON.stringify(data), signal:AbortSignal.timeout(20000)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '無法連線本機服務。');
+  return result;
+}
+
+const loginRequest = (action, data) => localRequest('/meta-login/' + action, data);
+
+async function refreshLogin() {
+  try {
+    const result = await loginRequest('state');
+    loginStatus = result.status;
+    loginConfigured = result.configured;
+    authorizedAssets = result.assets;
+    $('meta-login-status').textContent = result.status === 'ready' &&
+      !authorizedAssets.some(asset => asset.platform === platform)
+      ? '此平台沒有已授權的帳號。IG 商業或創作者帳號需連結已授權的粉專。'
+      : result.message || (loginConfigured
+        ? '確認授權後，回到這裡選擇粉專和貼文。'
+        : '這台電腦完成一次設定後，即可直接開啟 Facebook 授權。');
+    if (!['waiting','connecting'].includes(loginStatus)) clearInterval(authPoll);
+    refreshAssets();
+    render();
+  } catch (error) {
+    clearInterval(authPoll);
+    $('meta-login-status').textContent = error.message || '授權服務未啟動，請重試。';
+  }
+}
+
+function connectMeta() {
+  if (!loginConfigured) {
+    $('meta-setup').open = true;
+    $('meta-app-id').focus();
+    say('請先填入 App ID、Config ID 及應用程式金鑰，或直接使用粉專存取權杖。');
+    return;
+  }
+  return openMetaAuthorization();
+}
+
+function saveMetaSettings() {
+  const settings = {
+    appId:$('meta-app-id').value.trim(), configId:$('meta-config-id').value.trim(),
+    secret:$('meta-app-secret').value.trim()
+  };
+  if (Object.values(settings).some(value => !value)) {
+    say('請填好三個欄位，再儲存。', true);
+    return;
+  }
+  return openMetaAuthorization(settings);
+}
+
+async function openMetaAuthorization(settings) {
+  if (loginBusy) return;
+  loginBusy = true;
+  render();
+  try {
+    if (settings) {
+      await loginRequest('save', settings);
+      $('meta-app-id').value = '';
+      $('meta-config-id').value = '';
+      $('meta-app-secret').value = '';
+    }
+    await loginRequest('begin');
+    $('meta-setup').open = false;
+    clearInterval(authPoll);
+    authPoll = setInterval(refreshLogin, 1500);
+    say('');
+    await refreshLogin();
+  } catch (error) {
+    say(error.message, true);
+    await refreshLogin();
+  } finally {
+    loginBusy = false;
+    render();
+  }
+}
+
+async function disconnectMeta(clear = false) {
+  if (loginBusy) return;
+  loginBusy = true;
+  render();
+  try {
+    await loginRequest(clear ? 'clear' : 'cancel');
+    tokens.clear();
+    $('token').value = '';
+    $('meta-app-secret').value = '';
+    for (const activity of Object.values(state)) {
+      activity.assetId = '';
+      activity.posts = [];
+    }
+    refreshPosts();
+    await refreshLogin();
+  } catch (error) {
+    say(error.message, true);
+  } finally {
+    loginBusy = false;
+    render();
+  }
+}
+
+function importUrl(event) {
+  event.preventDefault();
+  const value = $('post-url').value.trim();
+  let url;
+  try { url = new URL(value); } catch { return say('請輸入完整的貼文網址。', true); }
+  const host = url.hostname;
+  const next = /^(?:(?:www|m|web)\.)?facebook\.com$|^fb\.watch$/.test(host) ? 'fb'
+    : /^(?:(?:www|m)\.)?instagram\.com$/.test(host) ? 'ig' : null;
+  if (!next || url.protocol !== 'https:' || url.port || url.username || url.password) {
+    return say('請貼上 Facebook 或 Instagram 的 HTTPS 貼文網址。', true);
+  }
+  if (state[next].draw) return say('請先匯出並清除 ' + labels[next] + ' 的現有抽獎結果。', true);
+  methods[next] = 'key';
+  selectPlatform(next);
+  $('post-url').value = value;
+  return api('url', {url:value});
+}
+
+function chromeStatus(text = '', error = false) {
+  $('chrome-status').textContent = text;
+  $('chrome-status').classList.toggle('error', error);
+}
+
+function chromeRoster(data) {
+  const invalid = () => { throw new Error('姓名、個人檔案或留言編號無法配對。請重新開啟同一篇 Facebook 貼文。'); };
+  if (data?.schema !== 'camp168-facebook-v1' || !Array.isArray(data.comments) ||
+      typeof data.pageName !== 'string' || data.pageName.length > 200 ||
+      typeof data.postUrl !== 'string' ||
+      !/^https:\/\/www\.facebook\.com\/[a-z0-9][a-z0-9._-]{0,99}\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.test(data.postUrl)) invalid();
+  const total = data.comments.length;
+  if (!total || total > 20000) throw new Error('一次可核對 1 至 20,000 則留言。');
+  if (!Number.isInteger(data.expected) || data.expected < 1) {
+    throw new Error('找不到確切的貼文留言總數。請在 Chrome 開啟單篇貼文，展開所有留言再試。');
+  }
+  if (data.expected !== total) {
+    throw new Error('核對到 ' + total + '／' + data.expected + ' 則，未匯入。請展開所有留言（包含隱藏留言）再試。');
+  }
+  const ids = new Map();
+  const owner = new URL(data.postUrl).pathname.split('/')[1].toLowerCase();
+  const comments = data.comments.map(row => {
+    if (!row || typeof row.id !== 'string' || !/^\d{1,30}$/.test(row.id) || ids.has(row.id) ||
+        typeof row.name !== 'string' || !row.name.trim() || row.name.length > 200 ||
+        typeof row.text !== 'string' || row.text.length > 65536 || typeof row.byPage !== 'boolean' ||
+        (row.tagCount !== undefined && (!Number.isInteger(row.tagCount) || row.tagCount < 0 || row.tagCount > 20000)) ||
+        typeof row.profileUrl !== 'string' || row.profileUrl.length > 240 ||
+        checkedProfile(row.profileUrl) !== row.profileUrl || !row.profileUrl.startsWith('https://www.facebook.com/') ||
+        row.commentUrl !== facebookCommentLink(data.postUrl, row.id)) invalid();
+    const profile = new URL(row.profileUrl);
+    const key = profile.searchParams.get('id') || profile.pathname.replaceAll('/','').toLowerCase();
+    const comment = {
+      name:row.name.trim(), text:row.text, account:'fb:' + key, byPage:row.byPage || key === owner,
+      tagCount:row.tagCount, profileUrl:row.profileUrl, commentId:row.id, commentLink:row.commentUrl
+    };
+    ids.set(row.id,comment);
+    return comment;
+  });
+  const excluded = comments.filter(c => c.byPage).length;
+  if (excluded === total) throw new Error('目前只有粉專自己的留言，無法建立抽獎名單。');
+  return {comments, ids, excluded, title:data.pageName.trim() || owner, link:data.postUrl};
+}
+
+function useChromePost(data) {
+  const activity = active();
+  if (platform !== 'fb' || activity.draw) throw new Error('請先切回 Facebook 並清除抽獎結果。');
+  const incoming = chromeRoster(data);
+  let comments = incoming.comments;
+  let paired = false;
+  // The visible permalink may use a vanity post URL instead of the API's
+  // numeric path. Require a bijection on comment IDs, never display names.
+  if (activity.comments.length && activity.comments.every(c => c.commentId)) {
+    const keys = activity.comments.map(c => commentIdPattern.exec(c.commentId)?.[1]);
+    if (keys.length === comments.length && new Set(keys).size === keys.length &&
+        keys.every(id => incoming.ids.has(id))) {
+      paired = !activity.source?.chrome;
+      comments = activity.comments.map((old,i) => {
+        const match = incoming.ids.get(keys[i]);
+        return {...match, byPage:match.byPage || old.byPage === true,
+          text:paired && old.text ? old.text : match.text};
+      });
+    } else if (keys.some(id => incoming.ids.has(id))) {
+      throw new Error('新舊留言編號只有部分相符，已保留原名單。請重新載入同一篇貼文的完整留言。');
+    } else if (!confirm('這是另一篇貼文。要用「' + incoming.title + '」的留言取代目前名單嗎？')) {
+      return chromeStatus('已保留原名單。');
+    }
+  } else if (activity.comments.length && !confirm('要以這篇貼文的留言取代目前名單嗎？')) {
+    return chromeStatus('已保留原名單。');
+  }
+  const excluded = comments.filter(c => c.byPage).length;
+  if (excluded === comments.length) throw new Error('沒有可抽選的客戶留言，已保留原名單。');
+  const eligible = comments.length - excluded;
+  activity.comments = comments;
+  activity.source = {chrome:true, title:'Facebook · ' + incoming.title + (paired ? '（金鑰與 Chrome 已核對）' : '（Chrome）'), link:incoming.link};
+  activity.page = 0;
+  $('chrome-setup').open = false;
+  say('');
+  chromeStatus('已核對 ' + comments.length + ' 則，排除粉專 ' + excluded + ' 則。' + eligible + ' 則客戶留言都有姓名、個人檔案和原留言連結。');
+}
+
+// Serialise the native calls so a late close cannot cancel a newer listener.
+let drawTabActive = window.parent === window;
+let receiverQueue = Promise.resolve();
+function receiverCall(action) {
+  const next = receiverQueue.then(() => localRequest('/chrome/' + action));
+  receiverQueue = next.catch(() => {});
+  return next;
+}
+function showProbe(text, connected = false) {
+  if ($('chrome-probe').textContent !== text) $('chrome-probe').textContent = text;
+  $('chrome-probe').classList.toggle('connected', connected);
+}
+function canReceive() {
+  return drawTabActive && platform === 'fb' && methods.fb === 'free' && !active().draw && !busy;
+}
+function syncReceiver() {
+  if (canReceive()) receiveChrome();
+  else stopReceiver();
+}
+window.addEventListener('message', event => {
+  if (event.source !== window.parent || event.origin !== 'https://camp168-qr.local' ||
+      event.data?.type !== 'camp168:draw-tab' || typeof event.data.active !== 'boolean' ||
+      drawTabActive === event.data.active) return;
+  drawTabActive = event.data.active;
+  syncReceiver();
+});
+function stopReceiver(text = '', error = false) {
+  if (!receiving) return;
+  clearTimeout(pollTimer);
+  const generation = ++receiverGeneration;
+  receiving = false;
+  chromeStatus(text,error);
+  showProbe('');
+  render();
+  receiverCall('close').catch(() => {
+    if (generation === receiverGeneration) chromeStatus('接收服務無法連線，會在時限到達後自動關閉。',true);
+  });
+}
+function receiveChrome() {
+  if (receiving || !canReceive()) return;
+  const generation = ++receiverGeneration;
+  receiving = true;
+  let connected = false;
+  let prompted = false;
+  let probing = Date.now();
+  showProbe('正在檢查 Chrome 擴充功能…');
+  chromeStatus('等待傳送中。請在 Chrome 的活動貼文點「留言抽獎」。');
+  render();
+  const check = async action => {
+    if (generation !== receiverGeneration) return;
+    try {
+      const result = await receiverCall(action);
+      if (generation !== receiverGeneration) return;
+      if (!canReceive()) return stopReceiver();
+      if (result.state === 'ready') {
+        useChromePost(result.payload);
+        receiving = false;
+        showProbe('Chrome 擴充功能已連線，名單已接收。',true);
+        $('chrome-setup').open = false;
+        render();
+      } else if (result.state === 'waiting') {
+        if (result.extensionReady && !connected) {
+          connected = true;
+          showProbe('Chrome 擴充功能已連線，正在自動接收。',true);
+          $('chrome-setup').open = false;
+        } else if (connected && !result.extensionReady && action === 'poll') {
+          connected = false;
+          prompted = false;
+          probing = Date.now();
+          showProbe('正在檢查 Chrome 擴充功能…');
+        }
+        if (!connected && !prompted && Date.now() - probing >= 1800) {
+          prompted = true;
+          showProbe('尚未收到擴充功能回應。若未安裝，請依下方步驟設定。已安裝請開啟 Chrome，點「留言抽獎」即可連線。');
+          $('chrome-setup').open = true;
+        }
+        pollTimer = setTimeout(() => check('poll'), 1000);
+      } else if (result.state === 'expired' && action === 'poll') {
+        void check('start');
+      } else stopReceiver('接收已停止，請按「重新接收」。',true);
+    } catch (error) {
+      if (generation === receiverGeneration) stopReceiver(error.message || '接收失敗，請按「重新接收」。', true);
+    }
+  };
+  void check('start');
+}
+$('chrome-start').onclick = receiveChrome;
+$('chrome-stop').onclick = () => stopReceiver('已停止接收。');
+$('chrome-setup-done').onclick = () => { $('chrome-setup').open = false; };
+$('chrome-setup-start').onclick = async () => {
+  const label=$('chrome-install-status');
+  label.textContent='正在準備安裝資料夾…';
+  $('chrome-setup-start').disabled=true;
+  try {
+    const result = await localRequest('/chrome/setup');
+    label.textContent=(result.copied ? '已複製擴充功能路徑。' : '未能複製，請從開啟的資料夾複製路徑。') +
+      (result.opened ? '請在 Chrome 完成上方兩步。' : '請在 Chrome 網址列開啟 chrome://extensions/ 。');
+  } catch {
+    label.textContent='請按下方按鈕開啟資料夾，再到 Chrome 的 chrome://extensions/ 選取該資料夾。';
+  } finally { render(); }
+};
+$('chrome-folder').onclick = async () => {
+  try { await localRequest('/chrome/folder'); }
+  catch { chromeStatus('無法開啟擴充功能資料夾。請確認已更新小工具。',true); }
+};
+window.addEventListener('pagehide', () => {
+  if (receiving) void fetch('/chrome/close',{method:'POST',keepalive:true,
+    headers:{'Content-Type':'application/json','X-Draw-Meta':'1'},body:'{}'}).catch(()=>{});
+});
+
+function loadDemo() {
+  stopReceiver();
+  const activity = active();
+  const simulated = platform === 'ig'
+    ? [['mina_demo','@jin_demo @leo_demo 參加！'],['mina_demo','@coco_demo @leo_demo 再留言'],['kai_demo','@jin_demo @jin_demo'],['rei_demo','@jin_demo @coco_demo'],['yu_demo','@rei_demo @leo_demo'],['ning_demo','只有 @jin_demo']]
+    : [['小安','我要參加'],['小晨','我要參加！ @小雅 @阿明'],['小安','我要參加'],['小凱','我要參加'],['小芸','我要參加 @小雅 @小晨 @阿明'],['小林','來看看 @小涵 @小涵']];
+  activity.comments = simulated.map(([name, text]) => ({account: name, name, text}));
+  chromeStatus();
+  activity.source = {title: labels[platform] + ' 示範留言', link: '', demo:true};
+  activity.page = 0;
+  if (platform === 'fb' && !activity.phrase) {
+    activity.phrase = '我要參加';
+    $('phrase').value = activity.phrase;
+  }
+  say('已載入 6 則示範留言。');
+  render();
+}
+
+const checks = ['like','share'];
+function reviewControls(activity, candidate) {
+  let pending = false, rejected = false;
+  for (const field of checks) {
+    const required = activity[field];
+    $(field + '-check').hidden = !required;
+    const value = candidate[field] || '';
+    $('review-' + field).value = value;
+    if (!required) continue;
+    pending ||= !value;
+    rejected ||= value === 'no';
+  }
+  $('pass').disabled = pending || rejected;
+  $('fail').disabled = (activity.like || activity.share) && !rejected;
+  $('review-help').textContent = rejected ? '未符合活動條件，可依序遞補。' :
+    pending ? '請開啟活動貼文核對勾選的條件。無法確認時請先保留待核對。' :
+    activity.like || activity.share ? '已完成核對，可確認得獎。' : '';
+}
+for (const field of checks) {
+  $('require-' + field).onchange = event => {
+    if (!active().draw) active()[field] = event.target.checked;
+    render();
+  };
+  $('review-' + field).onchange = event => {
+    const activity = active();
+    const row = activity.draw?.rows.find(entry => entry.status === 'pending');
+    if (!activity[field] || !row) return;
+    row[field] = event.target.value;
+    reviewControls(activity, row);
+  };
+}
+
+function verification(activity, row, field) {
+  if (!activity[field]) return '不限';
+  if (!row[field]) return '待核對';
+  const label = field === 'like' ? '按讚' : '分享';
+  return (row[field] === 'yes' ? '已' : '未') + label;
+}
+
+function verdict(status) {
+  if ($(status).disabled) return;
+  const draw = active().draw;
+  if (!draw || draw.rows.filter(row => row.status === 'pass').length >= draw.want) return;
+  const candidate = draw.rows.find(row => row.status === 'pending');
+  if (candidate) candidate.status = status;
+  render();
+}
+
+function resultsCsv() {
+  const {draw, source} = active();
+  const includeProfiles = platform === 'fb' && source?.chrome === true;
+  const entries = draw?.rows ?? qualified(active());
+  const complete = draw && entries.filter(row => row.status === 'pass').length === draw.want;
+  const pending = entries.findIndex(row => row.status === 'pending');
+  const rows = [['平台','活動貼文','順序',platform === 'fb' ? '姓名' : '帳號','符合條件的留言','核對結果']];
+  if (platform === 'fb') rows[0].push('姓名來源','匯入序號','原留言連結','連結來源');
+  if (includeProfiles) rows[0].push('個人檔案網址');
+  rows[0].push('TAG 人數','最少 TAG 人數','按讚','分享');
+  for (const [i, row] of entries.entries()) {
+    const name = platform === 'fb' ? row.name || '' : displayName(row);
+    const fields = [labels[platform], source.link || source.title, i + 1, name, row.text, draw ? statusLabel(row, complete, i === pending) : '尚未抽獎'];
+    if (platform === 'fb') fields.push(nameSource(row), row.importNumber, originalLink(row), linkSource(row));
+    if (includeProfiles) fields.push(authorProfileLink(row));
+    fields.push(row.tagCount,minimumMentions(active()),verification(active(),row,'like'),verification(active(),row,'share'));
+    rows.push(fields);
+  }
+  return rows.map(row => row.map(value => {
+    const literal = String(value);
+    const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/u.test(literal) ? "'" + literal : literal;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  }).join(',')).join('\r\n');
+}
+
+function downloadText(filename, content, type) {
+  const url = URL.createObjectURL(new Blob(['\uFEFF', content], {type:type + ';charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('fb').onclick = () => selectPlatform('fb');
+$('ig').onclick = () => selectPlatform('ig');
+$('method-free').onclick = () => selectMethod('free');
+$('method-key').onclick = () => selectMethod('key');
+$('load').onclick = () => api('posts');
+$('meta-connect').onclick = connectMeta;
+$('meta-cancel').onclick = () => disconnectMeta();
+$('meta-save').onclick = saveMetaSettings;
+$('meta-clear').onclick = () => disconnectMeta(true);
+$('meta-load').onclick = () => api('posts');
+$('meta-asset').onchange = event => {
+  active().assetId = event.target.value;
+  if (active().assetId) {
+    $('token').value = '';
+    $('access').open = false;
+    tokens.delete(platform);
+  }
+  active().posts = [];
+  refreshPosts();
+  render();
+  if (active().assetId) void api('posts');
+};
+$('demo').onclick = loadDemo;
+$('url-form').onsubmit = importUrl;
+$('import').onclick = () => api('comments', {id:$('post').value});
+$('post').onchange = () => {
+  if ($('post').value) void $('import').onclick();
+  else render();
+};
+$('import-id').onclick = () => api('comments', {id:$('post-id').value.trim()});
+
+$('comment-mode').onchange = event => { active().commentMode = event.target.value; render(); };
+$('entry-mode').onchange = event => { active().entryMode = event.target.value; render(); };
+$('phrase').oninput = event => { active().phrase = event.target.value; render(); };
+$('mention-minimum').oninput = event => { active().mentionMinimum = event.target.value; render(); };
+$('quantity').oninput = event => { active().quantity = event.target.value; render(); };
+$('draw').onclick = () => {
+  if ($('draw').disabled) return;
+  stopReceiver();
+  const activity = active();
+  activity.draw = {rows: shuffled(qualified(activity)), want: Number(activity.quantity)};
+  activity.page = 0;
+  render();
+  $(activity.like ? 'review-like' : activity.share ? 'review-share' : 'pass').focus();
+};
+$('pass').onclick = () => verdict('pass');
+$('fail').onclick = () => verdict('fail');
+$('undo').onclick = () => {
+  const row = active().draw.rows.findLast(candidate => candidate.status !== 'pending');
+  if (row) { row.status = 'pending'; delete row.like; delete row.share; }
+  render();
+};
+$('prev').onclick = () => { active().page--; render(); };
+$('next').onclick = () => { active().page++; render(); };
+$('export').onclick = () => downloadText(platform + '-抽獎核對結果.csv', resultsCsv(), 'text/csv');
+$('export-preview').onclick = () => downloadText('FB-抽獎名單.csv', resultsCsv(), 'text/csv');
+$('save-report').onclick = () => {
+  const report = authorReport(active().source?.authorStats);
+  if (report) downloadText('FB-姓名匯入檢查.txt', report, 'text/plain');
+};
+$('reset').onclick = () => {
+  if (!confirm('清除候選順序及資格核對結果？匯入的留言會保留。')) return;
+  active().draw = null;
+  active().page = 0;
+  render();
+};
+window.addEventListener('beforeunload', event => {
+  if (Object.values(state).some(activity => activity.draw)) event.preventDefault();
+});
+render();
+refreshLogin();
+syncReceiver();

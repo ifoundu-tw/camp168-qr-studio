@@ -19,7 +19,7 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyProduct(Program.UpdateProductName)]
 [assembly: AssemblyCompany("yue")]
 [assembly: AssemblyCopyright("by yue")]
-[assembly: AssemblyVersion("1.12.1.0")]
+// build.ps1 generates the Taiwan calendar date and daily revision.
 
 internal static class Program
 {
@@ -131,7 +131,7 @@ internal sealed partial class StudioForm : Form
 
     public StudioForm()
     {
-        Text = Program.DisplayName + "  v" + Program.CurrentVersion.ToString(3);
+        Text = Program.DisplayName + "  v" + UpdateService.FormatVersion(Program.CurrentVersion);
         using (var iconFile = Program.OpenResource("ui/app-icon.ico"))
             Icon = new Icon(iconFile);
         StartPosition = FormStartPosition.CenterScreen;
@@ -145,6 +145,9 @@ internal sealed partial class StudioForm : Form
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        // Stage only the verified extension files. Never change a Chrome profile.
+        await System.Threading.Tasks.Task.Run(() => DrawConnection.PrepareChromeSetup());
+        if (IsDisposed) return;
         try
         {
             CoreWebView2Environment environment;
@@ -158,18 +161,28 @@ internal sealed partial class StudioForm : Form
             }
             await view.EnsureCoreWebView2Async(environment);
             var web = view.CoreWebView2;
+            web.Settings.IsPasswordAutosaveEnabled = false;
             web.Settings.AreDevToolsEnabled = false;
             web.Settings.AreDefaultContextMenusEnabled = false;
             web.Settings.AreBrowserAcceleratorKeysEnabled = false;
             web.Settings.IsStatusBarEnabled = false;
 
             web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-            FormClosed += delegate { ClearConversionUpload(); };
+            FormClosed += delegate { ClearConversionUpload(); CloseDraw(); };
             web.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs eventArgs)
             {
                 var url = new Uri(eventArgs.Request.Uri);
+                if (url.GetLeftPart(UriPartial.Authority) == DrawOrigin)
+                {
+                    HandleDrawRequest(environment, eventArgs, url);
+                    return;
+                }
                 if (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp) return;
                 var path = url.AbsolutePath;
+                if (StudioHotReload.Enabled && IsAppUri(url) && (path=="/_studio-revision.json" || path=="/_studio-activate")) {
+                    HandleStudioHot(environment,eventArgs,path);
+                    return;
+                }
                 string mime = ContentType(path);
                 Stream stream = null;
                 bool conversionSource = path.StartsWith("/convert-image/",StringComparison.Ordinal);
@@ -182,7 +195,7 @@ internal sealed partial class StudioForm : Form
                 else if (IsAppUri(url))
                     stream = path.StartsWith("/tool-image/",StringComparison.Ordinal)
                         ? OpenToolImage(path.Substring("/tool-image/".Length),out mime)
-                        : Program.OpenResource("ui" + path);
+                        : StudioHotReload.Open(path);
                 if (stream == null)
                 {
                     eventArgs.Response = environment.CreateWebResourceResponse(null, 404, "Not Found", "");
@@ -190,7 +203,8 @@ internal sealed partial class StudioForm : Form
                 }
                 eventArgs.Response = environment.CreateWebResourceResponse(stream, 200, "OK",
                     "Content-Type: " + mime + "\r\nX-Content-Type-Options: nosniff" +
-                    (conversionSource ? "\r\nContent-Disposition: attachment\r\nCache-Control: no-store" : ""));
+                    (conversionSource ? "\r\nContent-Disposition: attachment\r\nCache-Control: no-store" :
+                        StudioHotReload.Enabled ? "\r\nCache-Control: no-store" : ""));
             };
             web.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs eventArgs)
             {
@@ -212,12 +226,18 @@ internal sealed partial class StudioForm : Form
                 loading.Visible = false;
                 if (!eventArgs.IsSuccess || checkedUpdate) return;
                 checkedUpdate = true;
+                string tab = StudioHotReload.InitialTab();
+                if (tab.Length>0)
+                    await web.ExecuteScriptAsync("document.querySelector('[data-category="+tab+"]').click()");
+                if (StudioHotReload.Enabled &&
+                    await web.ExecuteScriptAsync("Boolean(globalThis.CampStudioHot?.ready)")=="true")
+                    StudioHotReload.Acknowledge();
                 await CheckForUpdateAsync();
             };
             await web.AddScriptToExecuteOnDocumentCreatedAsync(
                 "if(location.origin==='https://camp168-qr.local'){globalThis.camp168SystemFonts=" +
                 json.Serialize(SystemFontsList()) + ";globalThis.camp168AppVersion=" +
-                json.Serialize(Program.CurrentVersion.ToString(3)) + ";}");
+                json.Serialize(UpdateService.FormatVersion(Program.CurrentVersion)) + ";}");
             web.Navigate(Origin + "index.html");
         }
         catch (Exception error)
@@ -233,8 +253,8 @@ internal sealed partial class StudioForm : Form
         var release = await UpdateService.CheckAsync(Program.CurrentVersion);
         if (release == null || IsDisposed || !Visible) return;
 
-        string message = "有新版 v" + release.Version.ToString(3) + "。\n目前使用 v" +
-            Program.CurrentVersion.ToString(3) + "。";
+        string message = "有新版 v" + UpdateService.FormatVersion(release.Version) + "。\n目前使用 v" +
+            UpdateService.FormatVersion(Program.CurrentVersion) + "。";
         message += release.CanInstall
             ? "\n\n更新時工作台會關閉並重新開啟。要立即更新嗎？"
             : "\n\n要開啟 GitHub 發行頁面查看下載嗎？";

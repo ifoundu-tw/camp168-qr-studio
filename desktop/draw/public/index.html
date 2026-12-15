@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>留言抽獎</title>
+<link rel="stylesheet" href="/draw.css">
+</head>
+<body>
+<main>
+<div class="intro"><div><h1>留言抽獎</h1><p>設定活動條件，抽出候選人並確認得獎名單。</p></div><div class="tabs" role="group" aria-label="活動平台"><button id="fb" aria-pressed="true">Facebook</button><button id="ig" aria-pressed="false">Instagram</button></div></div>
+<div class="grid">
+<section class="card import-card">
+<div class="bar"><h2>匯入貼文留言</h2><button id="demo" type="button" class="mini">載入示範留言</button></div>
+<div class="methods" role="group" aria-label="匯入方式">
+<button id="method-free" type="button" aria-pressed="true" aria-controls="free-panel">免金鑰</button>
+<button id="method-key" type="button" aria-pressed="false" aria-controls="key-panel">金鑰</button>
+</div>
+<div id="free-panel" role="group" aria-labelledby="method-free">
+<div id="chrome-import">
+<h3>用 Chrome 自動讀取留言</h3>
+<p class="sub">請在已登入 Facebook 的 Chrome 開啟活動貼文，點「留言抽獎」擴充功能。讀取完成後，確認筆數並傳送到小工具。</p>
+<p id="chrome-probe" class="sub" role="status" aria-live="polite">正在檢查 Chrome 擴充功能…</p>
+<div class="actions">
+<button id="chrome-start" class="primary" type="button" hidden>重新接收</button>
+<button id="chrome-stop" type="button" hidden>停止接收</button>
+</div>
+<p id="chrome-status" class="sub" role="status" aria-live="polite"></p>
+<details id="chrome-setup"><summary>首次設定 Chrome 擴充功能</summary>
+<p>若尚未安裝，請完成以下設定。已安裝但沒回應時，請確認 Chrome 已開啟，並在擴充功能管理頁檢查是否已啟用。</p>
+<div class="actions">
+<button id="chrome-setup-start" type="button" class="mini">複製路徑並開啟 Chrome 設定</button>
+<button id="chrome-setup-done" type="button" class="mini">收起說明</button>
+</div>
+<ol>
+<li>在 Chrome 的擴充功能頁開啟「開發人員模式」。</li>
+<li>按「載入未封裝項目」，在資料夾欄按 Ctrl+V，再按「選擇資料夾」。</li>
+</ol>
+<p id="chrome-install-status" class="sub" role="status"></p>
+<button id="chrome-folder" type="button" class="mini">開啟擴充功能資料夾</button>
+<p>請只處理有權使用的資料。確認筆數後再傳送至本機。</p>
+</details>
+</div>
+</div>
+<div id="key-panel" role="group" aria-labelledby="method-key" hidden>
+<div class="actions"><button id="meta-connect" type="button">在瀏覽器開啟 Facebook 授權</button><button id="meta-cancel" type="button" hidden>解除本機連線</button></div>
+<p id="meta-login-status" role="status" class="sub">確認授權後，回到這裡選擇粉專和貼文。</p>
+<details id="meta-setup"><summary id="meta-setup-label">首次設定（應用程式金鑰）</summary>
+<p class="sub">填入 Meta 應用程式資料後，在瀏覽器授權粉專。Windows 會加密儲存這三項設定。回呼網址為 <code>http://localhost:8788/meta/callback</code>。</p>
+<label for="meta-app-id">App ID</label><input id="meta-app-id" inputmode="numeric" maxlength="32" autocomplete="off">
+<label for="meta-config-id">Config ID（Facebook 商家登入的設定編號）</label><input id="meta-config-id" inputmode="numeric" maxlength="32" autocomplete="off">
+<label for="meta-app-secret">App Secret（應用程式金鑰）</label><input id="meta-app-secret" type="password" maxlength="160" autocomplete="off">
+<div class="actions"><button id="meta-save" type="button">儲存並開啟 Facebook 授權</button><button id="meta-clear" type="button" hidden>清除本機設定</button></div>
+</details>
+<div id="meta-account" hidden>
+<label for="meta-asset" id="meta-asset-label">選擇粉專</label><select id="meta-asset"></select>
+<div class="actions"><button id="meta-load" type="button">載入這個帳號的貼文</button></div>
+</div>
+<div id="selection" hidden><label for="post">最近發布的貼文</label><select id="post"></select><div class="actions"><button id="import">匯入選取貼文</button></div></div>
+<form id="url-form">
+<label for="post-url">Facebook 或 Instagram 貼文網址</label>
+<input id="post-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="https://…" required>
+<div class="actions"><button id="import-url" class="primary">用網址匯入留言</button></div>
+</form>
+<details id="access"><summary id="access-label">設定 Meta 存取權杖</summary>
+<label for="token">Meta 存取權杖</label><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="貼上目前平台的存取權杖">
+<p id="token-help" class="sub"></p>
+</details>
+<details><summary>使用權杖與貼文 ID 匯入</summary>
+<div class="actions"><button id="load">載入近期貼文</button></div>
+<label for="post-id">貼文 ID</label><input id="post-id" autocomplete="off" placeholder="Meta API 的貼文或媒體 ID"><div class="actions"><button id="import-id">依 ID 匯入</button></div>
+</details>
+<details id="author-diagnostics" hidden><summary>檢查 Facebook 回傳的姓名資料</summary>
+<p id="author-report" class="sub" style="white-space:pre-line"></p>
+<button class="mini" id="save-report" type="button">匯出檢查報告（不含個資）</button>
+</details>
+</div>
+<p id="source" class="sub"></p><p id="notice" class="notice" role="status" aria-live="polite"></p>
+</section>
+<section class="card"><h2>抽獎條件</h2>
+<label for="comment-mode">留言條件</label>
+<select id="comment-mode"><option value="exact">指定留言</option><option value="any" selected>有留言即可</option></select>
+<div id="phrase-rule"><label for="phrase">指定留言文字</label><input id="phrase" placeholder="輸入活動指定的留言文字"><p class="sub">忽略首尾空白，其餘須與指定文字相同。</p></div>
+<div id="fb-entry-rule">
+<label for="entry-mode">抽獎機會</label>
+<select id="entry-mode" aria-describedby="entry-help"><option value="comment">每則留言一次</option><option value="account">每個帳號一次</option></select>
+<p id="entry-help" class="sub"></p>
+</div>
+<div id="interaction-rules">
+<div class="actions checks">
+<label><input type="checkbox" id="require-like"> 須按讚</label>
+<label><input type="checkbox" id="require-share"> 須分享</label>
+</div>
+<p class="sub" id="interaction-help">只核對勾選的條件。按讚與分享由你在抽出候選人後逐項確認。</p>
+</div>
+<div id="tag-rule">
+<label for="mention-minimum">最少 TAG 人數</label>
+<input id="mention-minimum" inputmode="numeric" autocomplete="off" placeholder="留空或填 0 即不限" value="" aria-describedby="mention-help">
+<p id="mention-help" class="sub">計算同一則留言中不同的 @帳號。重複標註只算一次。</p>
+</div>
+<label for="quantity">得獎名額</label><input id="quantity" type="number" min="1" max="1000" step="1" value="1">
+<div class="metrics"><div class="metric"><strong id="count">0</strong><span class="sub">匯入留言</span></div><div class="metric"><strong id="eligible">0</strong><span id="eligible-label" class="sub">符合留言條件</span></div><div class="metric"><strong id="unknown">0</strong><span class="sub">無法辨識帳號</span></div></div>
+<p id="excluded-page" class="sub" hidden></p>
+<p id="name-help" class="name-note" role="status" hidden></p>
+<div class="actions"><button id="draw" class="primary" aria-describedby="draw-help" disabled>抽出候選人</button></div><p id="draw-help" class="sub" role="status"></p>
+</section>
+<section class="card review"><div class="bar"><h2 id="review-title">候選人與資格核對</h2><a id="post-link" target="_blank" rel="noopener noreferrer" hidden>開啟活動貼文</a></div>
+<p id="review-summary" role="status">抽獎後會顯示候選順序與核對狀態。</p>
+<button type="button" id="export-preview" hidden>匯出抽獎名單</button>
+<div id="candidate" class="candidate" hidden><span class="sub">目前待核對</span><strong id="candidate-name"></strong><p id="candidate-comment"></p>
+<div class="person"><a id="candidate-link" target="_blank" rel="noopener noreferrer" hidden>在 Facebook 開啟這則留言</a><span id="candidate-no-link" class="sub" hidden>未取得原留言連結</span></div>
+<div class="checks">
+<label id="like-check" hidden>貼文按讚<select id="review-like"><option value="">待核對</option><option value="yes">已按讚</option><option value="no">未按讚</option></select></label>
+<label id="share-check" hidden>貼文分享<select id="review-share"><option value="">待核對</option><option value="yes">已分享</option><option value="no">未分享</option></select></label>
+</div>
+<p class="sub" id="review-help" role="status"></p>
+<div class="actions"><button id="pass" class="primary">確認得獎</button><button id="fail">依序遞補</button></div></div>
+<section id="winner-section" class="winners" hidden><h3 id="winner-title">得獎名單</h3><ol id="winner-list"></ol></section>
+<div id="review-actions" class="actions" hidden><button id="undo">撤回上一次核對</button><button id="export">匯出候選與核對結果</button><button id="reset">清除抽獎結果</button></div>
+<div id="table" class="table-wrap" hidden><table><thead><tr><th scope="col">順序</th><th id="name-column" scope="col">姓名</th><th scope="col">符合條件的留言</th><th scope="col">狀態</th></tr></thead><tbody id="rows"></tbody></table><div class="actions" id="pager" hidden><button id="prev">上一頁</button><span id="page" class="sub"></span><button id="next">下一頁</button></div></div>
+</section>
+</div>
+</main>
+<script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+:root { color-scheme:light; font:14px/1.5 "Microsoft JhengHei",system-ui,sans-serif; color:#101828 }
+body,h1,p,dl,dd { margin:0 }
+body { width:352px }
+main { display:grid; gap:12px; padding:18px }
+h1 { font-size:18px }
+#page-name { color:#40516d; overflow-wrap:anywhere; margin-top:-8px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+#page-name:empty,[hidden] { display:none }
+dl { display:grid; grid-template-columns:1.4fr 1fr 1fr; border-radius:9px; background:#f1f5ff; text-align:center; padding:10px 2px }
+dt,small { color:#40516d; font-size:12px }
+dd { font-weight:700; font-size:17px; font-variant-numeric:tabular-nums; color:#00339e; overflow-wrap:anywhere }
+#status.error { color:#9f261a }
+#status.success { color:#126331 }
+button { font:inherit; font-weight:bold; border:0; border-radius:8px; background:#00339e; color:white; padding:10px; cursor:pointer }
+button:hover:enabled { background:#002477 }
+button:focus-visible { outline:2px solid #0048dc; outline-offset:3px }
+button:disabled { cursor:default; color:#465778; background:#e6ecf6 }
+progress { width:100%; height:10px; accent-color:#00339e }
+#stop { color:#34445e; background:white; border:1px solid #a7b6cf }
+#stop:hover:enabled { background:#f1f5ff }

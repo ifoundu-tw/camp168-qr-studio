@@ -1,0 +1,392 @@
+// User-initiated, read-only extraction from one displayed Facebook post.
+// Accept only linked author and timestamp pairs on the same comment. Neither
+// a name in the message nor the position of a comment proves its identity.
+(() => {
+  'use strict';
+  const origin = 'https://www.facebook.com';
+  const domain = /^(?:(?:www|m|web)\.)?facebook\.com$/;
+  const number = /^\d{1,30}$/;
+  const postKey = /^(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i;
+  const account = /^[a-z\d][a-z\d._-]{0,99}$/i;
+  const systemPath = /^(?:me|login|logout|home|help|messages|checkpoint|posts|settings|photos?|watch|groups|stories|reel|videos?|share|events|marketplace|notifications|friends|search|dialog|permalink|hashtag|.*\.php)$/i;
+  const hidden = '[hidden],[aria-hidden="true"],[inert],script,style,template,noscript';
+  const rowSelector = '[role="article"][aria-label]';
+  const compact = s => (s || '').replace(/[\u200b\u200e\u200f\ufeff]/g,'').replace(/\s+/gu,' ').trim().normalize('NFC');
+
+  function facebook(href) {
+    if (typeof href !== 'string' || !href || href.length > 8192 || /[\\\r\n\t]/.test(href)) return null;
+    try {
+      const u = new URL(href,origin);
+      if (u.protocol !== 'https:' || u.port || u.username || u.password || !domain.test(u.hostname)) return null;
+      return u;
+    } catch { return null; }
+  }
+  function post(u) {
+    if (!u) return null;
+    const parts = /^\/([^/]+)\/posts\/([^/]+)\/?$/.exec(u.pathname);
+    const legacy = /^\/(?:permalink|story)\.php$/.test(u.pathname);
+    if (!parts && !legacy) return null;
+    const owner = parts ? parts[1] : u.searchParams.get('id');
+    const key = parts ? parts[2] : u.searchParams.get('story_fbid');
+    return owner && key && account.test(owner) && !systemPath.test(owner) && postKey.test(key)
+      ? {owner,key,url:origin + '/' + owner + '/posts/' + key} : null;
+  }
+  function person(u) {
+    if (!u) return null;
+    const user = /^\/([^/]+)\/?$/.exec(u.pathname)?.[1];
+    const id = user === 'profile.php' ? u.searchParams.get('id') :
+      /^\/people\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1];
+    if (id && number.test(id)) return {key:id, url:origin + '/profile.php?id=' + id};
+    if (!user || !account.test(user) || systemPath.test(user)) return null;
+    return {key:user.toLowerCase(),url:origin + '/' + user};
+  }
+  function commentKey(u) {
+    const ids = u.searchParams.getAll('comment_id');
+    if (ids.length !== 1 || u.searchParams.has('reply_comment_id')) return null;
+    const value = ids[0];
+    if (number.test(value)) return {id:value};
+    if (!/^[a-z0-9_+/-]{8,126}={0,2}$/i.test(value)) return null;
+    try {
+      const decoded = atob(value.replace(/-/g,'+').replace(/_/g,'/'));
+      const parts = /^comment:(\d{1,30})_(\d{1,30})$/.exec(decoded);
+      if (parts) return {post:parts[1],id:parts[2]};
+    } catch {}
+    return null;
+  }
+
+  // Never use innerHTML, read form values, or load image URLs. Only preserve
+  // rendered text, line breaks, tagged names, and inline emoji alternatives.
+  function message(row, author, stamp, authorKey) {
+    const tagged = new Set();
+    const content = Array.from(row.querySelectorAll('[data-ad-preview="message"],[data-comment-text],[dir="auto"]'))
+      .filter(el => el.closest(rowSelector) === row && !el.contains(author) && !el.contains(stamp) && !author.contains(el) && !stamp.contains(el) &&
+        !el.closest(hidden + ',button,[role="button"],[role="menu"]') &&
+        (author.compareDocumentPosition(el) & 4));
+    const direct = content.find(el => el.matches('[data-comment-text],[data-ad-preview="message"]'));
+    // The time link may precede the message. Each line in the first message
+    // span is a DIV. Later sibling spans can belong to a shared-link preview.
+    const body = content.find(el => el.matches('span[dir="auto"]') && el.querySelector('div[dir="auto"]')) || direct;
+    const lines = body && content.filter(el => el.matches('div[dir="auto"]') && body.contains(el) &&
+      !body.contains(el.parentElement.closest('div[dir="auto"]')));
+    const roots = lines?.length ? lines : [body || content.find(el => !el.closest('a'))].filter(Boolean);
+    function read(el) {
+      if (el.nodeType === 3) return el.data;
+      if (el.nodeType !== 1) return '';
+      if (el.tagName === 'IMG') {
+        const alt = el.getAttribute('alt') || '';
+        return alt.length <= 40 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(alt) ? alt : '';
+      }
+      if (el.matches(hidden + ',button,[role="button"],svg,input,textarea,select')) return '';
+      if (el.tagName === 'A' && el.hasAttribute('href')) {
+        const url = facebook(el.getAttribute('href'));
+        const personLink = person(url);
+        const label = compact(el.textContent);
+        if (personLink && personLink.key !== authorKey && label &&
+            !url.searchParams.has('comment_id') && !/^(?:https?:|www\.|(?:m\.)?facebook\.com\/)/i.test(label)) {
+          tagged.add(personLink.key);
+        }
+      }
+      if (el.tagName === 'BR') return '\n';
+      return Array.from(el.childNodes,read).join('');
+    }
+    return {text:roots.map(read).join('\n').trim(), tagCount:tagged.size};
+  }
+
+  function readRow(row) {
+    const label = compact(row.getAttribute('aria-label'));
+    const authors = [], stamps = [];
+    for (const a of row.querySelectorAll('a[href]')) {
+      if (a.closest(rowSelector) !== row || a.closest(hidden)) continue;
+      const u = facebook(a.getAttribute('href'));
+      const key = u && commentKey(u);
+      if (!key) continue;
+      const source = post(u);
+      if (source) {
+        if (key.post && number.test(source.key) && source.key !== key.post) continue;
+        stamps.push({source,anchor:a,...key});
+        continue;
+      }
+      const profile = person(u);
+      const name = compact(a.textContent);
+      if (profile && name && name.length <= 200 && label.includes(name))
+        authors.push({profile,name,anchor:a,...key});
+    }
+    const pairs = new Map();
+    for (const author of authors) {
+      for (const stamp of stamps) {
+        if (author.id !== stamp.id || !(author.anchor.compareDocumentPosition(stamp.anchor) & 4)) continue;
+        const source = stamp.source;
+        const postId = number.test(source.key) ? source.key : stamp.post;
+        if (postId && author.post && author.post !== postId) continue;
+        const key = [source.url,stamp.id,author.profile.key,author.name].join('\n');
+        pairs.set(key,{author,stamp,source,row});
+      }
+    }
+    return pairs.size === 1 ? pairs.values().next().value : null;
+  }
+
+  function metadata(scope, pageKeys) {
+    let pageName = '';
+    const counts = new Set(), headings = new Map();
+    for (const el of scope.querySelectorAll('h1,h2,h3,[role="heading"],[role="button"],button')) {
+      const parent = el.closest(rowSelector);
+      if (el.closest(hidden) || (parent && !parent.querySelector(rowSelector))) continue;
+      const label = compact(el.getAttribute('aria-label') || el.textContent);
+      if (label.length > 400) continue;
+      const owner = /^(?:回應|回應了)?(.+?)的貼文(?:$|[，,])/.exec(label) ||
+        /^(?:React to )?(.+?)(?:'s|’s) post(?:$|[，,])/i.exec(label);
+      if (!pageName && owner) pageName = owner[1].trim();
+      const count = /(?:^|[，,：:]\s*)([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s*(?:則留言|条评论|comments?)$/i.exec(label);
+      if (count) counts.add(Number(count[1].replace(/,/g,'')));
+    }
+    for (const a of scope.querySelectorAll('h1 a[href],h2 a[href],h3 a[href],[role="heading"] a[href]')) {
+      const parent = a.closest(rowSelector);
+      if (a.closest(hidden) || (parent && !parent.querySelector(rowSelector))) continue;
+      const u = facebook(a.getAttribute('href'));
+      if (!u || u.searchParams.has('comment_id')) continue;
+      const profile = person(u);
+      const label = compact(a.textContent);
+      if (profile && label && label.length <= 200) headings.set(profile.key,label);
+    }
+    const exact = [...pageKeys].find(key => headings.has(key));
+    if (exact) pageName = headings.get(exact);
+    else if (pageName && headings.size === 1 && pageKeys.size === 1 && scope.matches?.('[role="dialog"]')) {
+      // A numeric post path and a vanity URL in the post heading may both
+      // identify the Page. Require a single heading matching the post title.
+      const [[key,label]] = headings;
+      if (pageName === label && number.test(key) !== number.test([...pageKeys][0])) pageKeys.add(key);
+    }
+    return {pageName,expected:counts.size === 1 ? [...counts][0] : null};
+  }
+
+  globalThis.readDrawPost = function readDrawPost(doc, postUrl) {
+    // Inert HTML has no trustworthy location. Infer the post only if *all*
+    // independently verified timestamp links identify a single post.
+    const infer = (postUrl == null || postUrl === '') &&
+      (doc.nodeType === 11 || (doc.nodeType === 9 && !doc.defaultView));
+    const target = typeof postUrl === 'string' && /^https:\/\//i.test(postUrl) && post(facebook(postUrl));
+    if (!target && !infer) throw new Error('請開啟 Facebook 粉絲專頁的單篇貼文。');
+    // A public pfbid URL can resolve to a numeric post in comment links.
+    // Never join different post URLs simply because their titles match.
+    const groups = new Map();
+    for (const row of doc.querySelectorAll(rowSelector)) {
+      if (row.closest(hidden)) continue;
+      const pair = readRow(row);
+      if (!pair) continue;
+      const {owner,key,url} = pair.source;
+      if (target) {
+        if (number.test(target.owner) === number.test(owner) && target.owner.toLowerCase() !== owner.toLowerCase()) continue;
+        if (key !== target.key && (number.test(target.key) ? pair.author.post !== target.key : !number.test(key))) continue;
+      }
+      if (!groups.has(url)) groups.set(url,[]);
+      groups.get(url).push(pair);
+    }
+    if (!groups.size) throw new Error('尚未找到可核對的姓名與原留言連結。請開啟單篇貼文並展開留言。');
+    const exact = [...groups.values()].filter(group => group[0].source.key === target?.key);
+    const selected = exact.length ? exact : [...groups.values()];
+    if (selected.length !== 1) throw new Error('畫面中有多篇貼文的留言，請單獨開啟要抽獎的貼文。');
+    const pairs = selected[0], source = pairs[0].source;
+    const pageKeys = new Set([source.owner.toLowerCase()]);
+    if (target) pageKeys.add(target.owner.toLowerCase());
+    const scope = pairs[0].row.closest('[role="dialog"]') || doc;
+    const {pageName,expected} = metadata(scope,pageKeys);
+    const rows = new Map();
+    for (const {row,author,stamp} of pairs) {
+      const id = stamp.id;
+      const name = author.name;
+      const profileUrl = author.profile.url;
+      const commentUrl = source.url + '?comment_id=' + id;
+      const {text,tagCount} = message(row,author.anchor,stamp.anchor,author.profile.key);
+      const byPage = pageKeys.has(author.profile.key);
+      const prior = rows.get(id);
+      if (prior && (prior.profileUrl !== profileUrl || prior.name !== name || (prior.tagCount || 0) !== tagCount || prior.text !== text))
+        throw new Error('同一則留言出現不同的作者或內容。請重新載入貼文再試。');
+      rows.set(id,{id,name,profileUrl,commentUrl,text,byPage,...(tagCount ? {tagCount} : {})});
+    }
+    const comments = [...rows.values()];
+    const ownerName = comments.find(c=>c.byPage)?.name;
+    return {schema:'camp168-facebook-v1', postUrl:source.url, pageName:ownerName || pageName, expected, comments};
+  };
+
+  // Use the post in the active dialog. Facebook can keep another copy and
+  // unrelated posts mounted in the feed while its dialog is open.
+  function liveScope(doc, target) {
+    const dialogs = [...doc.querySelectorAll('[role="dialog"]')].filter(el =>
+      !el.closest(hidden) && el.getClientRects().length);
+    const fits = el => {
+      const source = post(facebook(el.getAttribute('href')));
+      if (!source || el.closest(hidden)) return false;
+      if (number.test(source.owner) === number.test(target.owner) &&
+          source.owner.toLowerCase() !== target.owner.toLowerCase()) return false;
+      return source.key === target.key || number.test(source.key) !== number.test(target.key);
+    };
+    const matchingRow = root => [...root.querySelectorAll(rowSelector+' a[href*="comment_id="]')].find(fits);
+    for (const el of dialogs.reverse()) {
+      const stamp = matchingRow(el);
+      if (stamp) return stamp.closest('[role="dialog"]');
+    }
+    if (dialogs.some(d => d.querySelector(rowSelector+' a[href*="comment_id="]'))) return null;
+    const stamp = matchingRow(doc);
+    return stamp?.closest('[role="feed"] > [role="article"],main,[role="main"]') ||
+      (stamp ? doc : null);
+  }
+
+  const more = /^(?:查看|顯示|載入|檢視|显示|加载)(?:更多|先前的?|之前的?|較早的?|更早的?|其他|另外)\s*(?:[\d,]+\s*則?)?\s*(?:留言|评论)$|^(?:view|see|load|show) (?:\d+ )?(?:more|previous|earlier) comments?$/i;
+  const hiddenMore = /^(?:查看|檢視|顯示|显示)(?:[\d,]+\s*則?)?隱藏的?留言$|^查看隐藏的?评论$|^(?:view|see|show) hidden comments?$/i;
+  const currentFilter = /^(?:最相關|最相關的留言|最相关|熱門留言|最新|最新留言|從新到舊|most relevant|top comments|newest|most recent)$/i;
+  const allFilter = /^(?:所有留言|全部留言|所有评论|全部评论|all comments)$/i;
+  function visibleControl(el) {
+    if (el.closest(hidden+',a[href],form,[contenteditable="true"],[aria-disabled="true"],[disabled]') ||
+        !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility === 'visible' && style.pointerEvents !== 'none';
+  }
+  function buttons(scope) {
+    return [...scope.querySelectorAll('button,[role="button"],[role="combobox"]')].filter(el => {
+      if (el.closest(rowSelector) || el.closest('[role="menu"]')) return false;
+      return visibleControl(el);
+    });
+  }
+  const named = (el, pattern) => pattern.test(compact(el.getAttribute('aria-label'))) ||
+    pattern.test(compact(el.textContent));
+  function scrollArea(row, scope, doc) {
+    for (let p=row?.parentElement; p && p!==doc.body; p=p.parentElement) {
+      if (p.clientHeight && p.scrollHeight > p.clientHeight + 4 &&
+          /^(?:auto|scroll|overlay)$/.test(getComputedStyle(p).overflowY)) return p;
+      if (p === scope && scope.matches?.('[role="dialog"]')) break;
+    }
+    return scope.matches?.('[role="dialog"]') ? null : doc.scrollingElement;
+  }
+  function pause(ms, signal) {
+    return new Promise((resolve,reject) => {
+      const done = () => { signal?.removeEventListener('abort',abort); resolve(); };
+      const timer = setTimeout(done,ms);
+      function abort() { clearTimeout(timer); reject(new Error('已停止讀取。')); }
+      if (signal?.aborted) abort();
+      else signal?.addEventListener('abort',abort,{once:true});
+    });
+  }
+
+  // Trigger only ordinary controls in this post. Check each batch as it
+  // appears so a recycled DOM row never changes the roster by position.
+  globalThis.expandDrawPost = async function expandDrawPost(doc, postUrl, options = {}) {
+    const {signal,onProgress,timeoutMs=115000,idleMs=12000} = options;
+    const target = post(facebook(postUrl));
+    const start = Date.now(), rows = new Map();
+    let changedAt=start, lastAction=0, latest, expected=null, filterChecked=false;
+    let lastProgress='', lastNudge=0, lastPressed=null, previousCount=0;
+    const progress = phase => {
+      const stamp = [rows.size,expected,phase].join(':');
+      if (stamp !== lastProgress) onProgress?.({loaded:rows.size,expected,phase});
+      lastProgress=stamp;
+    };
+    function check() {
+      if (signal?.aborted) throw new Error('已停止讀取。');
+      if (!target || !doc.defaultView || post(facebook(doc.location.href))?.url !== target.url)
+        throw new Error('貼文已變更，已停止讀取。');
+      if (Date.now()-start >= timeoutMs || Date.now()-changedAt >= idleMs) {
+        throw new Error('已讀 ' + rows.size + '／' + (expected ?? '？') +
+          ' 則，無法繼續載入。請確認仍在原貼文且登入有效，再按「重試」。筆數未齊不會傳送。');
+      }
+    }
+    while (true) {
+      check();
+      const scope = liveScope(doc,target);
+      if (!scope) {
+        progress('等待貼文顯示留言');
+        await pause(320,signal);
+        continue;
+      }
+      let snapshot;
+      try { snapshot = globalThis.readDrawPost(scope,postUrl); }
+      catch (e) {
+        if (!e.message.startsWith('尚未找到')) throw e;
+        progress('等待留言連結');
+        await pause(360,signal);
+        continue;
+      }
+      if (snapshot.expected) {
+        if (expected && expected !== snapshot.expected)
+          throw new Error('讀取期間留言總數有變動。請按「重試」重新核對。');
+        expected=snapshot.expected;
+        if (expected>20000) throw new Error('這篇貼文超過 20,000 則上限。');
+      }
+      if (latest && snapshot.postUrl !== latest.postUrl)
+        throw new Error('載入了不同的貼文，已停止讀取。請單獨開啟活動貼文。');
+      latest=snapshot;
+      for (const row of snapshot.comments) {
+        const prior=rows.get(row.id);
+        if (prior && (prior.name!==row.name || prior.profileUrl!==row.profileUrl ||
+            prior.byPage!==row.byPage || prior.tagCount!==row.tagCount || prior.text!==row.text))
+          throw new Error('同一則留言的姓名或內容已變更。請按「重試」重新核對。');
+        rows.set(row.id,row);
+      }
+      if (previousCount!==rows.size) {
+        previousCount=rows.size;
+        changedAt=Date.now();
+        lastPressed=null;
+      }
+      if (rows.size===expected) {
+        progress('已核對全部留言');
+        return {...latest,expected,comments:[...rows.values()]};
+      }
+      if (rows.size>20000 || (expected && rows.size>expected))
+        throw new Error('已讀筆數超過貼文總數。請按「重試」重新核對。');
+      const controls = buttons(scope);
+      if (!filterChecked) {
+        filterChecked=true;
+        const sort=controls.find(el=>named(el,currentFilter) &&
+          (el.hasAttribute('aria-haspopup') || el.hasAttribute('aria-expanded') || el.getAttribute('role')==='combobox'));
+        if (sort) {
+          progress('切換為所有留言');
+          const menus = new Set([...doc.querySelectorAll('[role="menu"],[role="listbox"]')].filter(visibleControl));
+          if (sort.getAttribute('aria-expanded')!=='true') sort.click();
+          for (let attempt=0;attempt<10;attempt++) {
+            await pause(150,signal);
+            check();
+            const all = [...doc.querySelectorAll('[role="menuitemradio"],[role="menuitem"],[role="option"],[role="radio"]')]
+              .filter(el=>visibleControl(el) && !el.closest(rowSelector) &&
+                (!menus.has(el.closest('[role="menu"],[role="listbox"]')) ||
+                 el.closest('[role="menu"],[role="listbox"]')?.id===sort.getAttribute('aria-controls')) &&
+                (named(el,allFilter)||[...el.querySelectorAll('span')].some(x=>named(x,allFilter))));
+            if (all.length===1) {
+              all[0].click();
+              rows.clear(); previousCount=0; latest=null; expected=null;
+              changedAt=Date.now();
+              await pause(540,signal);
+              break;
+            }
+          }
+          continue;
+        }
+      }
+      const now = Date.now();
+      const button = controls.find(el=>named(el,more)) || controls.find(el=>named(el,hiddenMore));
+      const loading = [...scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]')]
+        .some(el=>!el.closest(rowSelector) && !el.closest(hidden) && el.getClientRects().length);
+      if (button) {
+        progress(named(button,hiddenMore)?'查看隱藏的留言':'載入更多留言');
+        if (!loading && (lastPressed!==button || now-lastAction>3200)) {
+          lastPressed=button;
+          lastAction=now;
+          button.scrollIntoView({block:'nearest',behavior:'instant'});
+          button.click();
+        }
+      } else {
+        progress(expected ? '自動捲動載入留言' : '核對貼文總數');
+        const anchor = [...scope.querySelectorAll(rowSelector+' a[href*="comment_id="]')].reverse()
+          .find(el=>post(facebook(el.getAttribute('href')))?.url===snapshot.postUrl && !el.closest(hidden));
+        const area = scrollArea(anchor,scope,doc);
+        if (area && !loading) {
+          const end=area.scrollHeight-area.clientHeight;
+          if (end-area.scrollTop>3) area.scrollTop=end;
+          else if (now-changedAt>1700 && now-lastNudge>2800 && end>0) {
+            area.scrollTop=Math.max(0,end-Math.min(360,area.clientHeight*.65));
+            lastNudge=now;
+          }
+        }
+      }
+      await pause(380,signal);
+    }
+  };
+})();

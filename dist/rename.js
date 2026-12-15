@@ -4,6 +4,7 @@
 
   function init(desktop,request,addDrop) {
     let files = [], folder = null, busy = false, dragged = null;
+    globalThis.CampStudioHot?.guard('rename', () => !busy && !files.length && !folder && !dragged);
     const failures = new Map();
     const options = () => ({
       name:$('renameStem').value, digits:Number($('renameDigits').value),

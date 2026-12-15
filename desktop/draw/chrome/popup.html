@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>Facebook 留言抽獎</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="popup.js"></script>
+</head>
+<body>
+<main>
+  <h1>Facebook 留言抽獎</h1>
+  <p id="page-name" dir="auto"></p>
+  <dl id="counts" hidden>
+    <div><dt>已讀取 / 總數</dt><dd id="total"></dd></div>
+    <div><dt>排除粉專</dt><dd id="excluded"></dd></div>
+    <div><dt>可抽留言</dt><dd id="eligible"></dd></div>
+  </dl>
+  <progress id="progress" aria-label="留言讀取進度"></progress>
+  <p id="status" role="status" aria-live="polite">正在讀取留言…</p>
+  <button type="button" id="stop" hidden>停止讀取</button>
+  <button type="button" id="retry" hidden>重試</button>
+  <button type="button" id="send" disabled>傳送至美工必備小工具</button>
+  <small>僅在按下傳送後，才會將這篇貼文的留言、姓名與連結送到本機小工具。</small>
+</main>
+</body>
+</html>

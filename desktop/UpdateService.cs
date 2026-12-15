@@ -20,7 +20,9 @@ internal static class UpdateService
     private const string Releases = "https://github.com/" + Repository + "/releases/";
     private const string EventPrefix = @"Local\Camp168QrUpdate-";
     private const long MaximumAsset = 128L * 1024 * 1024;
-    private static readonly Regex ReleaseTag = new Regex(@"\Av[0-9]+\.[0-9]+\.[0-9]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ReleaseTag = new Regex(
+        @"\Av(?:[0-9]{1,3}\.[0-9]+\.[0-9]+|[1-9][0-9]{3}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,4})\z",
+        RegexOptions.CultureInvariant);
     private static readonly Regex HashPattern = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly string Updates = Path.Combine(Path.GetTempPath(), "Camp168QrStudio.Updates");
 
@@ -59,7 +61,7 @@ internal static class UpdateService
         if (protocols != systemDefault && (protocols & SecurityProtocolType.Tls12) == 0)
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         var client = new HttpClient();
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Camp168QrStudio/" + Program.CurrentVersion.ToString(3));
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Camp168QrStudio/" + FormatVersion(Program.CurrentVersion));
         return client;
     }
 
@@ -83,13 +85,13 @@ internal static class UpdateService
         var data = new JavaScriptSerializer().Deserialize<ReleaseJson>(body);
         Version latest;
         if (data == null || data.draft || data.prerelease || !TryReleaseTag(data.tag_name,out latest) ||
-            latest <= ThreeParts(current)) return null;
+            FourParts(latest) <= FourParts(current)) return null;
         var release = new Release { Version = latest, Tag = data.tag_name };
         if (data.assets == null) return release;
+        var expectedName = "CAMP168-QR-" + FormatVersion(latest) + ".exe";
         foreach (var asset in data.assets)
         {
             if (asset == null) continue;
-            var expectedName = "CAMP168-QR-" + latest.ToString(3) + ".exe";
             if ((asset.name != expectedName && asset.name != "CAMP168-QR.exe") ||
                 asset.state != "uploaded" || asset.size <= 0 || asset.size > MaximumAsset ||
                 asset.browser_download_url != Releases + "download/" + release.Tag + "/" + asset.name ||
@@ -105,15 +107,27 @@ internal static class UpdateService
         return release;
     }
 
-    private static Version ThreeParts(Version value)
+    internal static string FormatVersion(Version value)
     {
-        return new Version(value.Major,value.Minor,Math.Max(0,value.Build));
+        if (value.Major < 1000 || value.Revision < 0) return value.ToString(3);
+        return String.Format(CultureInfo.InvariantCulture, "{0:D4}.{1:D2}.{2:D2}.{3}",
+            value.Major,value.Minor,value.Build,value.Revision);
+    }
+
+    // Legacy three-part release tags correspond to an assembly with revision zero.
+    private static Version FourParts(Version value)
+    {
+        return new Version(value.Major,value.Minor,Math.Max(0,value.Build),Math.Max(0,value.Revision));
     }
 
     private static bool TryReleaseTag(string tag, out Version version)
     {
         version = null;
-        return tag != null && ReleaseTag.IsMatch(tag) && Version.TryParse(tag.Substring(1),out version);
+        if (tag == null || !ReleaseTag.IsMatch(tag) || !Version.TryParse(tag.Substring(1),out version))
+            return false;
+        if (version.Revision < 0) return version.Minor < 65535 && version.Build < 65535;
+        return version.Revision < 65535 && version.Minor >= 1 && version.Minor <= 12 &&
+            version.Build >= 1 && version.Build <= DateTime.DaysInMonth(version.Major,version.Minor);
     }
 
     internal static void OpenReleasePage(Release release)
@@ -201,7 +215,7 @@ internal static class UpdateService
             Version version;
             if (args.Length != 7 || !Guid.TryParseExact(args[1],"N",out id) ||
                 !Int32.TryParse(args[2],out pid) || !Int64.TryParse(args[3],out started) ||
-                !TryReleaseTag(args[5],out version) || version <= ThreeParts(Program.CurrentVersion) ||
+                !TryReleaseTag(args[5],out version) || FourParts(version) <= FourParts(Program.CurrentVersion) ||
                 !HashPattern.IsMatch(args[6])) return;
             string folder = Path.Combine(Updates,id.ToString("N"));
             string target = Path.GetFullPath(args[4]);
@@ -267,9 +281,9 @@ internal static class UpdateService
         using (var stream = File.OpenRead(file))
             actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
         var info = FileVersionInfo.GetVersionInfo(file);
-        var actualVersion = new Version(info.FileMajorPart,info.FileMinorPart,info.FileBuildPart);
+        var actualVersion = new Version(info.FileMajorPart,info.FileMinorPart,info.FileBuildPart,info.FilePrivatePart);
         if (!String.Equals(hash,actual,StringComparison.OrdinalIgnoreCase) ||
-            info.ProductName != Program.UpdateProductName || actualVersion != version)
+            info.ProductName != Program.UpdateProductName || actualVersion != FourParts(version))
             throw new IOException("更新檔未通過完整性或版號檢查。");
     }
 
