@@ -36,7 +36,9 @@ internal sealed class StudioShell : Form
     private UpdateService.Release release;
     private string download;
     private string updateState="idle", updateMessage="";
-    private bool updating, pluginReady=true;
+    private bool updating, pluginReady=true, updateHandoff, retryInstall;
+    private long downloaded, downloadTotal;
+    private string updateMode="";
 
     internal StudioShell()
     {
@@ -71,11 +73,19 @@ internal sealed class StudioShell : Form
         started=true;
         try {
             await Install(Host,null);
-            if (!IsDisposed && active!=null && !StudioHotReload.Enabled)
+            if (!IsDisposed && active!=null && !StudioHotReload.Enabled) {
+                ShellUpdate.NotifyReady(Host.Location);
                 await Task.Run(()=>NativeUpdate.CleanRetired(Host.Location));
+            }
         }
         catch (Exception error) {
             if (IsDisposed) return;
+            // A verified update worker owns recovery for this exact launch.
+            // Exit a failed new surface so it can restore the usable version.
+            if (!StudioHotReload.Enabled && ShellUpdate.IsRestart(Host.Location)) {
+                Close();
+                return;
+            }
             loading.Text="無法載入小工具。\n"+error.GetBaseException().Message;
             Report("startup-failed");
         }
@@ -86,7 +96,10 @@ internal sealed class StudioShell : Form
     {
         return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
             state=updateState, current=UpdateService.FormatVersion(version),
-            latest=release==null ? "" : UpdateService.FormatVersion(release.Version), message=updateMessage
+            latest=release==null ? "" : UpdateService.FormatVersion(release.Version), message=updateMessage,
+            downloaded, total=downloadTotal,
+            percent=downloadTotal>0 ? (int)Math.Min(100,downloaded*100/downloadTotal) : 0,
+            mode=updateMode, retryInstall
         });
     }
 
@@ -106,44 +119,93 @@ internal sealed class StudioShell : Form
         }
         if (updating || updateState=="pending" || action=="status" || IsDisposed) return UpdateStatus();
         updating=true;
+        bool lockSurface=action=="download" || action=="install";
+        if (lockSurface) SetUpdateSurfaceEnabled(false);
         try {
             if (action=="check") {
                 SetStatus("checking","正在檢查最新版本…");
                 NativeUpdate.TryDelete(download);
                 download=null;
                 release=null;
+                downloaded=downloadTotal=0;
+                updateMode="";
+                retryInstall=false;
                 release=await UpdateService.CheckAsync(version);
                 if (release==null) SetStatus("current","目前已是最新版本。");
                 else if (!release.CanInstall) SetStatus("error","新版本尚未提供可驗證的更新檔。請稍後再試。");
                 else SetStatus("available","發現新版本，可下載更新檔。");
             } else if (action=="download" && updateState=="available" && release!=null) {
-                SetStatus("downloading","正在下載並驗證更新檔…");
+                SetStatus("downloading","正在下載更新檔…");
+                downloaded=0;
+                downloadTotal=release.Size;
                 download=NativeUpdate.StagePath(Host.Location);
-                await UpdateService.DownloadAsync(release,download);
+                var progress=new Progress<UpdateService.DownloadProgress>(value=>{
+                    if (IsDisposed || (updateState!="downloading" && updateState!="verifying")) return;
+                    downloaded=Math.Max(downloaded,Math.Min(value.Received,release.Size));
+                    downloadTotal=release.Size;
+                    if (value.Verifying) SetStatus("verifying","正在驗證更新檔…");
+                });
+                await UpdateService.DownloadAsync(release,download,progress);
+                downloaded=downloadTotal=release.Size;
+                SetStatus("verifying","正在驗證更新檔…");
                 bool compatible=await Task.Run(()=>NativeUpdate.Verify(Host.Location,download,release)!=null);
-                SetStatus("verified",compatible ? "更新檔已驗證。套用時會在此視窗重新載入，請先儲存工作。"
-                    : "更新檔已驗證。套用後會在下次正常開啟時生效，目前視窗將保留。");
-            } else if (action=="install" && updateState=="verified" && download!=null && release!=null) {
+                updateMode=compatible ? "hot" : "restart";
+                SetStatus("verified",compatible ? "驗證完成，準備在原視窗套用更新。"
+                    : "驗證完成，準備重新啟動並完成更新。");
+            } else if (action=="install" && (updateState=="verified" || (updateState=="error" && retryInstall)) && download!=null && release!=null) {
+                retryInstall=false;
                 SetStatus("installing","正在套用更新…");
+                if (updateMode=="restart") {
+                    SetStatus("restarting","正在準備重新啟動，更新視窗會持續顯示進度…");
+                    await ShellUpdate.StartAsync(Host.Location,download,release);
+                    download=null;
+                    updateHandoff=true;
+                    BeginInvoke(new Action(Close));
+                    return UpdateStatus();
+                }
                 bool live=await NativeUpdate.ApplyAsync(Host.Location,download,release,async (module,hash)=>{
                     if (IsDisposed || Disposing) throw new OperationCanceledException();
                     await Install(module,hash);
                     if (accepted!=hash) throw new InvalidOperationException();
                 });
                 download=null;
-                if (!live) SetStatus("pending","更新已安裝，下次正常開啟小工具時生效。");
+                if (!live) throw new InvalidOperationException("更新執行環境已變動。");
                 else SetStatus("active",pluginReady ? "已在原視窗套用新版。"
                     : "小工具已更新。請在留言抽獎重新開啟擴充功能資料夾，完成插件更新。");
             }
         } catch (Exception error) {
-            NativeUpdate.TryDelete(download);
-            download=null;
+            bool keep=updateMode=="restart" && updateState=="restarting" && download!=null && File.Exists(download);
+            retryInstall=keep;
+            if (!keep) {
+                NativeUpdate.TryDelete(download);
+                download=null;
+            }
             if (updateState=="checking") SetStatus("error",error is IOException ? error.Message :
                 "無法檢查更新。請確認網路連線後再試。");
-            else if (updateState=="downloading") SetStatus("error","下載或驗證失敗。請確認網路與小工具資料夾寫入權限，再重新檢查。");
+            else if (updateState=="downloading" || updateState=="verifying") SetStatus("error","下載或驗證失敗。請確認網路與小工具資料夾寫入權限，再重新檢查。");
+            else if (keep) SetStatus("error","無法啟動更新視窗。目前版本仍可使用，請確認資料夾寫入權限後重試更新。");
             else SetStatus("error","無法套用更新。請先使用目前版本，稍後再重新檢查。");
-        } finally { updating=false; }
+        } finally {
+            updating=false;
+            if (lockSurface && !updateHandoff) SetUpdateSurfaceEnabled(true);
+        }
         return UpdateStatus();
+    }
+
+    private void SetUpdateSurfaceEnabled(bool enabled)
+    {
+        if (IsDisposed || active==null || active.IsDisposed) return;
+        var surface=InvokeTool(active,"ExistingView") as Control;
+        if (surface!=null && !surface.IsDisposed) surface.Enabled=enabled;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (updating && !updateHandoff && e.CloseReason==CloseReason.UserClosing) {
+            e.Cancel=true;
+            return;
+        }
+        base.OnFormClosing(e);
     }
 
     private static object InvokeTool(Form form, string method, params object[] args)

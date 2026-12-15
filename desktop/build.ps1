@@ -14,7 +14,7 @@ $output = [IO.Path]::GetFullPath($OutputPath)
 $sources += Join-Path $PSScriptRoot 'ChromeSetup.cs'
 $sources += Join-Path $PSScriptRoot 'ChromeExtension.cs'
 # Bump this when the in-process shell and tool module cease to be compatible.
-$shellAbi = '1'
+$shellAbi = '2'
 $date = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'Taipei Standard Time')
 $serial = 1
 $folders = @((Split-Path -LiteralPath $output),[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))) | Select-Object -Unique
@@ -106,8 +106,13 @@ try {
     $profile = Join-Path $temporary 'studio.runtime.profile'
     [IO.File]::WriteAllText($profile,(($runtimeIdentity -join ':') + ':' + (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash),[Text.Encoding]::ASCII)
     $resources += "/resource:$profile,studio.runtime.profile"
+    $updateWorker = Join-Path $temporary 'StudioUpdate.exe'
+    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$updateWorker" /reference:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll (Join-Path $PSScriptRoot 'ShellUpdateWorker.cs')
+    if ($LASTEXITCODE -ne 0) { throw "C# updater build failed with exit code $LASTEXITCODE" }
+    $resources += "/resource:$updateWorker,studio.updater.exe"
     $sources += Join-Path $PSScriptRoot 'StudioShell.cs'
     $sources += Join-Path $PSScriptRoot 'NativeUpdate.cs'
+    $sources += Join-Path $PSScriptRoot 'ShellUpdate.cs'
     $options = @(
         '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001', "/out:$output",
         "/win32icon:$(Join-Path $dist 'app-icon.ico')"

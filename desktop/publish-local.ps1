@@ -120,7 +120,7 @@ function Assert-StudioResources([string]$Path) {
                 }
                 $name
             }
-            $required = @('studio.runtime.dll','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
+            $required = @('studio.runtime.dll','studio.updater.exe','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
                 'sdk.Microsoft.Web.WebView2.Core.dll','sdk.Microsoft.Web.WebView2.WinForms.dll','sdk.WebView2Loader.dll',
                 'sdk.LICENSE.txt','sdk.NOTICE.txt')
             foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js') {

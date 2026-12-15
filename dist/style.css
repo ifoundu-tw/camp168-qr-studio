@@ -161,6 +161,13 @@ img.brand-mark{object-fit:contain;background:transparent;flex:none}
 @media(max-width:365px){img.brand-mark{display:none}}
 .update-versions{display:flex;flex-wrap:wrap;gap:4px 16px;background:var(--pale);color:var(--brand);border-radius:8px;font-size:.85rem;padding:10px}
 #updateDialog p{margin-top:12px;font-size:.92rem;line-height:1.6}
+#updateDialog[aria-busy=true]{cursor:progress}
+#updateMeter{margin-top:16px}
+#updateProgress{display:block;width:100%;height:14px;accent-color:var(--brand)}
+#updateMeter div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:.85rem;color:var(--muted);font-variant-numeric:tabular-nums}
+#updateBytes:not(:empty),#updatePercent:not(:empty){margin-top:6px}
+#updatePercent{margin-left:auto;color:var(--brand)}
+#updateDialog #updateMode{font-size:.84rem;color:var(--muted)}
 #updateWarning,#updatePlugin,#updateDialog[data-state=error] #updateStatus{color:#933900}
 #updateAction{display:block;margin:16px 0 0 auto;background:var(--brand);border-color:var(--brand);color:white}
 #updateAction:hover{background:#123479}

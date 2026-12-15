@@ -480,7 +480,7 @@ internal sealed partial class StudioForm : Form
     {
         if (command != "status" && command != "check" && command != "download" && command != "install")
             throw new InvalidDataException();
-        if (UpdateRequest == null || !Program.Active || StudioHotReload.Enabled)
+        if (UpdateRequest == null || (!Program.Active && command != "status") || StudioHotReload.Enabled)
             return new {
                 state = "disabled", current = UpdateService.FormatVersion(Program.CurrentVersion), latest = "",
                 message = StudioHotReload.Enabled

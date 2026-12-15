@@ -31,6 +31,13 @@ internal static class UpdateService
         internal bool CanInstall { get { return Download != null; } }
     }
 
+    internal sealed class DownloadProgress
+    {
+        internal long Received;
+        internal long Total;
+        internal bool Verifying;
+    }
+
     public sealed class ReleaseJson
     {
         public string tag_name { get; set; }
@@ -129,7 +136,29 @@ internal static class UpdateService
             version.Build >= 1 && version.Build <= DateTime.DaysInMonth(version.Major,version.Minor);
     }
 
-    internal static async Task DownloadAsync(Release release,string payload)
+    internal static async Task CopyPayloadAsync(Stream incoming,Stream saved,long expected,
+        IProgress<DownloadProgress> progress,CancellationToken cancellation)
+    {
+        if (expected<=0 || expected>MaximumAsset) throw new InvalidDataException();
+        byte[] chunk=new byte[65536];
+        long length=0;
+        var clock=Stopwatch.StartNew();
+        long last=0;
+        if (progress!=null) progress.Report(new DownloadProgress {Received=0,Total=expected});
+        int count;
+        while ((count=await incoming.ReadAsync(chunk,0,chunk.Length,cancellation).ConfigureAwait(false))>0) {
+            length+=count;
+            if (length>expected) throw new IOException("更新檔大小不相符。");
+            await saved.WriteAsync(chunk,0,count,cancellation).ConfigureAwait(false);
+            if (progress!=null && (length==expected || clock.ElapsedMilliseconds-last>=80)) {
+                progress.Report(new DownloadProgress {Received=length,Total=expected});
+                last=clock.ElapsedMilliseconds;
+            }
+        }
+        if (length!=expected) throw new IOException("更新檔大小不相符。");
+    }
+
+    internal static async Task DownloadAsync(Release release,string payload,IProgress<DownloadProgress> progress=null)
     {
         if (release==null || !release.CanInstall) throw new InvalidDataException();
         using (var client = NewClient())
@@ -141,19 +170,10 @@ internal static class UpdateService
             using (var incoming = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
             using (var saved = new FileStream(payload,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
             {
-                byte[] chunk = new byte[65536];
-                long length = 0;
-                int count;
-                while ((count = await incoming.ReadAsync(chunk,0,chunk.Length,timeout.Token).ConfigureAwait(false)) > 0)
-                {
-                    length += count;
-                    if (length > release.Size) throw new IOException("更新檔大小不相符。");
-                    await saved.WriteAsync(chunk,0,count,timeout.Token).ConfigureAwait(false);
-                }
-                if (length != release.Size) throw new IOException("更新檔大小不相符。");
+                await CopyPayloadAsync(incoming,saved,release.Size,progress,timeout.Token).ConfigureAwait(false);
             }
         }
-
+        if (progress!=null) progress.Report(new DownloadProgress {Received=release.Size,Total=release.Size,Verifying=true});
         ValidateBinary(payload,release.Hash,release.Version);
     }
 

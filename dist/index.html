@@ -35,7 +35,12 @@
     <span hidden>最新版本 <strong id="updateLatest"></strong></span>
   </div>
   <p id="updateStatus" role="status"></p>
-  <p id="updateWarning" hidden>請先匯出抽獎名單或檔案，以免遺失尚未儲存的工作。</p>
+  <div id="updateMeter" hidden>
+    <progress id="updateProgress" max="100" aria-label="更新進度"></progress>
+    <div><span id="updateBytes"></span><strong id="updatePercent"></strong></div>
+  </div>
+  <p id="updateMode" hidden></p>
+  <p id="updateWarning" hidden>請先儲存檔案並匯出名單。按下「立即更新」後會自動下載、驗證並套用，期間無法操作小工具，必要時會自動重新開啟。</p>
   <p id="updatePlugin" hidden>Chrome 插件尚未更新。請確認小工具所在資料夾可寫入，再到「留言抽獎」按「打開」重試。</p>
   <button type="button" id="updateAction" hidden></button>
 </dialog>

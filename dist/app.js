@@ -45,83 +45,196 @@
   let cacheKey, cacheEncoder;
   const enums = new Map(controls.filter(el => el.tagName === 'SELECT')
     .map(el => [el.dataset.setting, [...el.options].map(option => option.value)]));
-  let requestId = 0;
+  // A slow native reply may outlive an in-place page replacement. Start
+  // each page in a different range of positive Int32 request identifiers.
+  let requestId = globalThis.camp168UpdateBridge ? crypto.getRandomValues(new Uint32Array(1))[0] >>> 2 : 0;
   const desktopRequests = new Map();
   desktop?.addEventListener('message', ({data}) => {
     const pending = desktopRequests.get(data.id);
     if (!pending) return;
     desktopRequests.delete(data.id);
+    clearTimeout(pending.timer);
     if (data.error) pending.reject(new UserError(data.error));
     else pending.resolve(data.value);
   });
-  function desktopRequest(action, argumentsForAction = {}, files) {
+  function desktopRequest(action, argumentsForAction = {}, files, timeoutMs = 0) {
     const id = ++requestId;
     return new Promise((resolve,reject) => {
-      desktopRequests.set(id,{resolve,reject});
+      const timer = timeoutMs ? setTimeout(() => {
+        desktopRequests.delete(id);
+        reject(new UserError('等候小工具回應逾時。'));
+      },timeoutMs) : undefined;
+      desktopRequests.set(id,{resolve,reject,timer});
       try {
         const message = JSON.stringify({id,action,...argumentsForAction});
         if (files) desktop.postMessageWithAdditionalObjects(message,files);
         else desktop.postMessage(message);
       }
-      catch (error) { desktopRequests.delete(id); reject(error); }
+      catch (error) { clearTimeout(timer); desktopRequests.delete(id); reject(error); }
     });
   }
   if (desktop && globalThis.camp168AppVersion) {
     const trigger = $('openUpdate'), dialog = $('updateDialog'), action = $('updateAction');
-    const next = new Map([
-      ['available',['download','下載更新']], ['verified',['install','套用更新']],
-      ['error',['check','重新檢查']], ['active',['check','檢查更新']]
-    ]);
-    const progress = {
-      status:'正在讀取版本…', check:'正在檢查更新…',
-      download:'正在下載並驗證更新…', install:'正在套用更新…'
+    const close = $('updateClose'), bar = $('updateProgress');
+    const stages = new Set(['downloading','verifying','verified','installing','restarting']);
+    const descriptions = {
+      checking:'正在檢查新版本…', downloading:'正在下載更新…', verifying:'正在驗證更新檔…',
+      verified:'驗證完成，準備套用更新…', installing:'正在套用更新…',
+      restarting:'正在啟動更新助手…', active:'更新完成。', error:'無法完成更新。請重新檢查。'
     };
-    let running = false;
-    function showUpdate({state, current, latest, message, pluginPending}) {
+    // The native download has a two-minute limit. Slow operations have
+    // separate IDs and deadlines from the short, read-only status probes.
+    const limits = {status:3500, check:20000, download:150000, install:120000};
+    const states = new Set([...stages,'idle','checking','current','available','active','error','disabled','pending']);
+    const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+    async function ask(command) {
+      const info = await desktopRequest('studioUpdate',{command},undefined,limits[command]);
+      if (!states.has(info?.state)) throw new Error();
+      return info;
+    }
+    const mb = bytes => (bytes / 1048576).toFixed(1) + ' MB';
+    let turn = 0, locked = false, latest = '', waitUntil = 0;
+    function showUpdate({state,current,latest:version,message,pluginPending,downloaded,total,percent,mode,retryInstall}) {
+      if (stages.has(state) && !locked)
+        waitUntil = Date.now() + (state === 'downloading' ? limits.download : limits.install);
+      locked = stages.has(state);
       dialog.dataset.state = state;
+      dialog.dataset.mode = mode || '';
+      dialog.setAttribute('aria-busy',String(locked));
+      if (locked) dialog.setAttribute('closedby','none');
+      else dialog.removeAttribute('closedby');
+      close.disabled = locked;
+      $('updateTitle').textContent = locked ? '正在更新小工具' : '檢查更新';
       $('updateCurrent').textContent = 'v' + (current || globalThis.camp168AppVersion);
+      if (version !== undefined) latest = version;
       $('updateLatest').textContent = latest ? 'v' + latest : '';
       $('updateLatest').parentElement.hidden = !latest;
-      $('updateStatus').textContent = message;
-      $('updateWarning').hidden = state !== 'verified';
+      $('updateStatus').textContent = message || descriptions[state] || '';
+      $('updateWarning').hidden = state !== 'available';
       $('updatePlugin').hidden = !pluginPending;
-      const [command,label] = next.get(state) || [];
-      action.dataset.command = command || '';
-      action.textContent = label || '';
-      action.hidden = !command;
+      const restart = mode === 'restart' || state === 'restarting';
+      $('updateMode').textContent = restart ? '更新助手會自動關閉小工具，完成後再重新開啟。' : '更新會在目前視窗完成。';
+      $('updateMode').hidden = !locked || (!restart && mode !== 'hot');
+      $('updateMeter').hidden = !locked && state !== 'checking';
+      const measured = state === 'downloading' && Number.isFinite(percent) && percent >= 0 && percent <= 100;
+      if (measured) bar.value = percent;
+      else bar.removeAttribute('value');
+      $('updatePercent').textContent = measured ? percent + '%' : '';
+      $('updateBytes').textContent = locked && Number.isFinite(downloaded) && downloaded >= 0 &&
+        Number.isFinite(total) && total > 0 ? mb(downloaded) + ' / ' + mb(total) : '';
+      const retry = state === 'error' && retryInstall === true;
+      action.dataset.command = retry ? 'install' : state === 'available' ? 'download' : ['error','active'].includes(state) ? 'check' : '';
+      action.textContent = retry ? '重試更新' : state === 'available' ? '立即更新' : state === 'error' ? '重新檢查' : '檢查更新';
+      action.disabled = action.hidden = !action.dataset.command;
     }
-    async function requestUpdate(command) {
-      if (running || !command) return;
+    async function readStatus(seq) {
+      // A lost reply is not a failed installation. Keep the modal locked
+      // through the native job's time budget and only repeat read-only probes.
+      const deadline = Math.max(waitUntil,Date.now()+20000);
+      while (seq === turn) {
+        try { return await ask('status'); }
+        catch {
+          if (seq !== turn || !locked || Date.now() >= deadline) throw new Error();
+          $('updateStatus').textContent = '正在重新連線確認更新進度，請稍候…';
+          await wait(750);
+        }
+      }
+      throw new Error();
+    }
+    async function operate(command,seq) {
+      if (command === 'install') waitUntil = Date.now()+limits.install;
+      let watching = true, polling = false;
+      const timer = setInterval(async () => {
+        if (polling || seq !== turn) return;
+        polling = true;
+        try {
+          const info = await ask('status');
+          // A late poll never completes an operation or starts installation.
+          if (watching && seq === turn && stages.has(info.state)) showUpdate(info);
+        } catch { /* The command itself still owns the final response. */ }
+        finally { polling = false; }
+      },250);
+      try { return await ask(command); }
+      catch (error) { if (seq !== turn || !locked) throw error; }
+      finally { watching = false; clearInterval(timer); }
+      return readStatus(seq);
+    }
+    async function requestUpdate(command,resume) {
+      if (locked || !command) return;
+      const seq = ++turn;
       if (!globalThis.camp168UpdateBridge) {
         showUpdate({state:'disabled',message:'本機開發模式使用熱更新。攜出到其他電腦後，可用一般模式檢查更新。'});
         return;
       }
-      running = true;
-      $('updateClose').disabled = command === 'install';
       try {
-        // A check is manual. Downloading and applying each require a
-        // separate click, and only the native host can mark a file verified.
-        showUpdate({state:'busy',message:progress[command]});
-        let result = await desktopRequest('studioUpdate',{command});
-        if (command === 'status' && ['idle','current'].includes(result.state)) {
-          showUpdate({state:'checking',message:progress.check});
-          result = await desktopRequest('studioUpdate',{command:'check'});
+        let info = resume;
+        if (!info && command === 'status') {
+          showUpdate({state:'checking',latest:'',message:'正在讀取版本…'});
+          info = await ask('status');
+          if (seq !== turn) return;
+          if (['idle','current'].includes(info.state)) { info = null; command = 'check'; }
         }
-        showUpdate(result);
+        if (!info) {
+          if (command === 'install') showUpdate({state:'installing',mode:dialog.dataset.mode});
+          else showUpdate(command === 'download' ? {state:'downloading'} : {state:'checking',latest:''});
+          info = await operate(command,seq);
+        }
+        let installing = command === 'install' || ['installing','restarting'].includes(info.state);
+        const checkDeadline = Date.now()+limits.check;
+        while (seq === turn) {
+          showUpdate(info);
+          if (!locked && info.state !== 'checking') return;
+          if (info.state === 'checking' && Date.now() >= checkDeadline) throw new Error();
+          if (info.state === 'verified') {
+            if (installing) {
+              showUpdate({...info,state:'error',retryInstall:true,message:'尚未套用已驗證的更新檔。請重試更新。'});
+              return;
+            }
+            installing = true;
+            showUpdate({...info,state:'installing',message:''});
+            info = await operate('install',seq);
+          } else {
+            // Rejoin an accepted update after the host replaces this page.
+            await wait(250);
+            if (seq !== turn) return;
+            info = await readStatus(seq);
+          }
+        }
       } catch {
-        showUpdate({state:'error',message:'無法完成更新。請重新檢查。'});
-      } finally {
-        running = false;
-        $('updateClose').disabled = false;
+        if (seq === turn) showUpdate({state:'error',message:locked
+          ? '長時間無法確認更新進度，請先重新檢查版本。' : '無法完成更新。請重新檢查。'});
       }
     }
     trigger.hidden = false;
     trigger.addEventListener('click', () => {
+      if (dialog.open || locked) return;
       dialog.showModal();
-      requestUpdate('status');
+      void requestUpdate('status');
     });
-    action.addEventListener('click', () => requestUpdate(action.dataset.command));
-    dialog.addEventListener('cancel',event => { if ($('updateClose').disabled) event.preventDefault(); });
+    action.addEventListener('click', () => void requestUpdate(action.dataset.command));
+    const preventClose = event => { if (locked) event.preventDefault(); };
+    // Repeated Escape presses can produce a non-cancelable native dialog
+    // close request. Consume the key before the browser handles it.
+    window.addEventListener('keydown',event => {
+      if (locked && dialog.open && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    },true);
+    dialog.addEventListener('cancel',preventClose);
+    dialog.addEventListener('submit',preventClose);
+    dialog.addEventListener('close',() => {
+      if (dialog.open) return;
+      if (locked) dialog.showModal();
+      else turn++;
+    });
+    // Startup is a local status read only. Never initiate a release check,
+    // download or new installation without a previous explicit acceptance.
+    if (globalThis.camp168UpdateBridge) ask('status').then(info => {
+      if (turn || dialog.open || !stages.has(info.state)) return;
+      dialog.showModal();
+      void requestUpdate('status',info);
+    }).catch(() => {});
   }
   CampMomo.init(desktop,desktopRequest);
 
