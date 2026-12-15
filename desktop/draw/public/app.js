@@ -824,14 +824,21 @@ function useChromePost(data) {
   // numeric path. Require a bijection on comment IDs, never display names.
   if (activity.comments.length && activity.comments.every(c => c.commentId)) {
     const keys = activity.comments.map(c => commentIdPattern.exec(c.commentId)?.[1]);
+    const sameChromePost = activity.source?.chrome === true && activity.source.link === incoming.link;
     if (keys.length === comments.length && new Set(keys).size === keys.length &&
         keys.every(id => incoming.ids.has(id))) {
+      if (activity.source?.chrome && !sameChromePost)
+        throw new Error('留言編號相同但貼文網址不同，已保留原名單。');
       paired = !activity.source?.chrome;
       comments = activity.comments.map((old,i) => {
         const match = incoming.ids.get(keys[i]);
         return {...match, byPage:match.byPage || old.byPage === true,
           text:paired ? pairedText(old.text,match) : match.text};
       });
+    } else if (sameChromePost) {
+      // The verified live count can change when someone adds or deletes a
+      // comment. Replace the full snapshot without merging stale rows.
+      comments = incoming.comments;
     } else if (keys.some(id => incoming.ids.has(id))) {
       throw new Error('新舊留言編號只有部分相符，已保留原名單。請重新載入同一篇貼文的完整留言。');
     } else if (!confirm('這是另一篇貼文。要用「' + incoming.title + '」的留言取代目前名單嗎？')) {
@@ -981,10 +988,10 @@ function receiveChrome() {
         const version = result.extensionVersion || 'unknown';
         if (result.extensionReady === true && connected !== version) {
           connected = version;
-          const legacy = version === 'legacy' || /^2026\.12\.15\.[1-5]$/.test(version);
+          const legacy = version === 'legacy' || /^2026\.12\.15\.[1-6]$/.test(version);
           chromeCheck = legacy ? 'legacy' : 'connected';
           const label = version === 'unknown' ? '' : ' v' + version;
-          showProbe(legacy ? '舊版插件已連線。請在 Chrome 的插件卡片按「重新載入」，更新至 2026.12.15.6。'
+          showProbe(legacy ? '舊版插件已連線。請在 Chrome 的插件卡片按「重新載入」，更新至 2026.12.15.7。'
             : 'Chrome 擴充功能' + label + ' 已連線，正在自動接收。',!legacy);
           chromeStatus(legacy ? '更新後，回到活動貼文點一次插件，就會自動讀取與傳送。'
             : '在已登入 Facebook 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。');
