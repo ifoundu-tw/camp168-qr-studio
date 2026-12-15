@@ -18,9 +18,7 @@
 
     const entries = new Map(), options = {};
     let active = false, shared = false, photo, previewRevision = 0, planRevision = 0;
-    globalThis.CampStudioHot?.guard('split', () => !active && !entries.size && !shared &&
-      Object.entries(options).every(([mode, values]) =>
-        values[0] === String(modeFields[mode][1]) && values[1] === String(modeFields[mode][3] || 1)));
+    globalThis.CampStudioHot?.mounted('split');
     const value = id => $(id).value;
     function configure() {
       const mode = value('splitMode');

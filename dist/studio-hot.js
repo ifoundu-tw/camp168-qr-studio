@@ -1,78 +1,91 @@
-// Injected synchronously by the development host before the tool scripts.
+// Injected synchronously by both hosts before the tool scripts.
 (() => {
   'use strict';
   if (location.origin !== 'https://camp168-qr.local') return;
   const loaded = document.currentScript.dataset;
+  const development = Boolean(loaded.script && loaded.css);
   const drawOrigin = 'https://draw.camp168-qr.local';
-  const guards = new Map();
-  let initial;
+  const mounted = new Set();
+  let initialized = false;
   globalThis.CampStudioHot = Object.freeze({
-    guard(name, idle) { guards.set(name, idle); },
+    mounted(name) { mounted.add(name); },
+    navigation,
+    restoreTabs,
+    prepareDrawReload,
     get ready() {
-      return initial !== undefined && guards.has('codes') &&
-        (!window.chrome?.webview || ['momo','split','convert','rename'].every(name => guards.has(name)));
+      return initialized && mounted.has('codes') &&
+        (!window.chrome?.webview || ['momo','split','convert','rename'].every(name => mounted.has(name)));
     }
   });
-  const badge = document.createElement('span');
-  badge.id = 'studioHR';
-  badge.style.cssText = 'font:700 .7rem system-ui;letter-spacing:0;white-space:nowrap';
-  function pending(waiting) {
-    badge.title = '整套工具熱更新已啟用' + (waiting ? '，待更新' : '');
-    badge.textContent = waiting && innerWidth >= 700 ? 'HR 待更新' : 'HR';
-    badge.style.color = waiting ? '#ffdf70' : '#bdddff';
+  let badge;
+  function pending(waiting, native = '') {
+    const updating = waiting || Boolean(native);
+    badge.title = native ? '正在背景套用主程式更新' : waiting ? '正在更新工具畫面' : '整套工具熱更新已啟用';
+    badge.textContent = updating && innerWidth >= 700 ? 'HR 更新中' : 'HR';
+    badge.style.color = updating ? '#ffdf70' : '#bdddff';
   }
 
   // Only navigation choices (never form values, file paths or credentials)
   // are carried over to a fresh document in the same window.
   const navKey = 'camp168-studio-dev-tabs';
-  const buttons = () => document.querySelectorAll('button[data-category],button[data-image-tool],' +
-    'button[data-tab],button[data-mode],button[data-pane-target],button[data-tool-pane-target]');
-  const buttonKey = button => [button.closest('.tool-view')?.id, button.dataset.category,
-    button.dataset.imageTool, button.dataset.tab, button.dataset.mode, button.dataset.paneTarget,
-    button.dataset.toolPaneTarget].join('/');
+  // Keep the seven-field key format used by existing development sessions.
+  // Only these static view names and switcher options may cross WebViews.
+  const views = new Set(['','codesTool','imageTool','momoTool','splitTool','convertTool','renameTool']);
+  const options = {
+    category:['codes','images','rename','draw'],
+    imageTool:['momoTool','splitTool','convertTool'],
+    tab:['style','center','advanced'],
+    mode:['batch','single','barcode'],
+    paneTarget:['content','design','preview'],
+    toolPaneTarget:['input','output','preview','files','settings']
+  };
+  const switches = new Map();
   const selected = button => button.getAttribute('aria-pressed') === 'true';
+  function navigation() {
+    return [...switches].filter(([button]) => selected(button)).map(([,key]) => key);
+  }
+  function restoreTabs(keys) {
+    if (!Array.isArray(keys)) return;
+    for (const [button,key] of switches) {
+      if (!selected(button) && keys.includes(key)) button.click();
+    }
+  }
   function restoreNavigation() {
+    for (const button of document.querySelectorAll('button[aria-pressed]')) {
+      const view = button.closest('.tool-view')?.id || '';
+      if (!views.has(view)) continue;
+      const values = Object.keys(options).map(field =>
+        options[field].includes(button.dataset[field]) ? button.dataset[field] : '');
+      if (values.filter(Boolean).length === 1) switches.set(button,[view,...values].join('/'));
+    }
+    if (!development) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(navKey));
+      const saved = sessionStorage.getItem(navKey);
       sessionStorage.removeItem(navKey);
-      if (!Array.isArray(saved)) return;
-      for (const button of buttons()) {
-        if (!selected(button) && saved.includes(buttonKey(button))) button.click();
-      }
-    } catch { /* Storage may be disabled. */ }
+      restoreTabs(JSON.parse(saved));
+    } catch { /* An explicit restoreTabs call still works if storage is disabled. */ }
   }
 
-  // The app seeds sample data and styles at startup. Compare against those
-  // initialized controls rather than the uninitialized HTML defaults.
-  const formState = () => JSON.stringify([...document.querySelectorAll('input,textarea,select')]
-    .map(el => [el.id, el.type === 'checkbox' ? el.checked :
-      el.id === 'previewItem' || el.id.endsWith('ResultFolder') ? Math.max(0, el.selectedIndex) : el.value]));
-  function idle() {
-    if (!globalThis.CampStudioHot.ready) return false;
-    if (document.querySelector('dialog[open],input:focus,textarea:focus,select:focus,.dragging,.drag-target')) return false;
-    return [...guards.values()].every(test => test()) && formState() === initial;
-  }
-
-  async function drawIdle() {
+  async function prepareDrawReload() {
     const frame = document.querySelector('#drawTool iframe[src]');
-    if (!frame) return true;
+    if (!frame) return;
     const child = frame.contentWindow;
-    if (!child || new URL(frame.src).origin !== drawOrigin) return false;
+    if (!child || new URL(frame.src).origin !== drawOrigin) return;
     const nonce = crypto.randomUUID();
     return new Promise(resolve => {
-      const done = idle => {
+      const done = () => {
         clearTimeout(timer);
         removeEventListener('message', receive);
-        resolve(idle);
+        resolve();
       };
       const receive = event => {
-        if (event.origin !== drawOrigin || event.source !== child || event.data?.type !== 'camp168:idle' ||
+        if (event.origin !== drawOrigin || event.source !== child || event.data?.type !== 'camp168:update-ready' ||
             event.data.nonce !== nonce) return;
-        done(event.data.idle === true && frame.isConnected && frame.contentWindow === child);
+        done();
       };
-      const timer = setTimeout(() => done(false), 1000);
+      const timer = setTimeout(done, 350);
       addEventListener('message', receive);
-      child.postMessage({type:'camp168:idle?', nonce}, drawOrigin);
+      child.postMessage({type:'camp168:prepare-update', nonce}, drawOrigin);
     });
   }
 
@@ -106,26 +119,8 @@
   let css = loaded.css;
   let previous = '';
   let checking = false;
-  let activating = false;
-  async function activate(hash) {
-    const tab = document.querySelector('button[data-category][aria-pressed="true"]')?.dataset.category;
-    if (!['codes','images','rename','draw'].includes(tab)) return;
-    activating = true;
-    document.body.inert = true;
-    const unlock = () => { activating = false; document.body.inert = false; };
-    const timer = setTimeout(unlock, 20000);
-    let accepted = false;
-    try {
-      const response = await fetch('/_studio-activate', {method:'POST', signal:AbortSignal.timeout(19000),
-        headers:{'X-Studio-Update':hash, 'X-Studio-Tab':tab}});
-      accepted = response.status === 200 && (await response.json()).ok === true;
-    } finally {
-      if (!accepted) { clearTimeout(timer); unlock(); previous = ''; }
-    }
-  }
-
   async function check() {
-    if (checking || activating) return;
+    if (checking) return;
     checking = true;
     try {
       const res = await fetch('/_studio-revision.json', {
@@ -138,23 +133,29 @@
       if (typeof script !== 'string' || !script || typeof style !== 'string' || !style ||
           typeof native !== 'string' || (native && !/^[0-9A-F]{64}$/.test(native))) { previous = ''; return; }
       const revision = JSON.stringify([script, style, native]);
-      if (previous !== revision) { previous = revision; return; }
-      if (style !== css) { pending(true); await swapStyles(style); css = style; }
-      const waiting = Boolean(native) || script !== loaded.script;
-      pending(waiting);
-      if (!waiting || !idle() || !await drawIdle() || !idle()) return;
-      if (native) return await activate(native);
-      sessionStorage.setItem(navKey, JSON.stringify([...buttons()].filter(selected).map(buttonKey)));
+      if (previous !== revision) { previous = revision; pending(false, native); return; }
+      if (style !== css) { pending(true, native); await swapStyles(style); css = style; }
+      const changed = script !== loaded.script;
+      pending(changed, native);
+      if (!changed) return;
+      try {
+        sessionStorage.setItem(navKey, JSON.stringify(navigation()));
+      } catch { /* A disabled session store only affects tab restoration. */ }
+      await prepareDrawReload();
       location.reload();
     } catch { previous = ''; }
     finally { checking = false; }
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    initialized = true;
+    restoreNavigation();
+    if (!development) return;
+    badge = document.createElement('span');
+    badge.id = 'studioHR';
+    badge.style.cssText = 'font:700 .7rem system-ui;letter-spacing:0;white-space:nowrap';
     document.getElementById('appVersion')?.after(badge);
     pending(false);
-    initial = formState();
-    restoreNavigation();
     setInterval(check, 1000);
   }, {once:true});
 })();

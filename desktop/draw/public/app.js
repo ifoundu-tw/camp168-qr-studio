@@ -15,12 +15,37 @@ let busy = false;
 let receiving = false;
 let pollTimer;
 let receiverGeneration = 0;
+let avatarTransfer = null;
+let legacySetup = false;
+let chromeCheck = 'checking';
+const main = document.querySelector('main');
+// Thumbnails are bound to this imported roster only. Never put them in a
+// comment, CSV, persisted state, DOM data attribute or the diagnostics.
+const portraitBooks = new WeakMap();
+const portraitLabels = new WeakMap();
 
 function newActivity(entryMode) {
   return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', draw: null, page: 0};
 }
 
 const active = () => state[platform];
+const chromeMode = () => platform === 'fb' && methods.fb === 'free';
+// A verified Chrome roster, or a draw started in this view after verification,
+// stays usable when the one-shot receiver closes. Merely having entries (e.g.
+// a demo or a roster imported with an access token) is not verification.
+const chromeLocked = () => chromeMode() && !active().source?.chrome && !active().draw?.fromChromeView &&
+  chromeCheck !== 'connected' && chromeCheck !== 'legacy';
+
+// Hidden/inert prevents focus and native input. Guard submitted forms and
+// queued actions too, including keyboard activation during a disconnect.
+function guardLockedControls(event) {
+  if (!chromeLocked() || !event.target.closest?.('#import-heading,#key-panel,#draw-conditions,#draw-review,#award-page')) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+for (const type of ['click','submit','input','change','keydown']) {
+  document.addEventListener(type,guardLockedControls,true);
+}
 
 function mentions(text, author) {
   const found = new Set();
@@ -34,11 +59,14 @@ function mentions(text, author) {
 
 function tagTotal(row) {
   if (platform === 'ig') return mentions(row.text, row.name || '').size;
+  // Chrome has already combined profile identities and literal handles.
+  // Reparsing the displayed @names here would merge namesakes.
   if (Number.isInteger(row.tagCount)) return row.tagCount;
   const normalize = text => text.normalize('NFKC').trim().toLowerCase();
   const own = new Set([normalize(row.name || ''),normalize((row.account || '').replace(/^fb:/,''))]);
   const tags = new Set();
-  for (const hit of normalize(row.text).matchAll(/(?:^|[^\p{L}\p{N}_.@])@([\p{L}\p{N}_]+(?:[.][\p{L}\p{N}_]+)*)/gu)) {
+  const prose = normalize(row.text).replace(/(?:https?:\/\/|www\.|(?:m\.)?facebook\.com\/)\S+/gu,' ');
+  for (const hit of prose.matchAll(/(?:^|[^\p{L}\p{N}_.@\/])@([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)/gu)) {
     if (!own.has(hit[1])) tags.add(hit[1]);
   }
   return tags.size;
@@ -53,9 +81,10 @@ function minimumMentions(activity) {
 
 function qualified(activity) {
   const minimum = minimumMentions(activity);
-  const exact = activity.commentMode === 'exact';
+  // Keep the existing option value for compatibility with the draw controls.
+  const requiresPhrase = activity.commentMode === 'exact';
   const phrase = activity.phrase.trim();
-  if (minimum === null || (exact && !phrase)) return [];
+  if (minimum === null || (requiresPhrase && !phrase)) return [];
 
   const byComment = activity.entryMode === 'comment';
   const seenAccounts = new Set();
@@ -63,7 +92,7 @@ function qualified(activity) {
   for (const [index, comment] of activity.comments.entries()) {
     if (platform === 'fb' && comment.byPage) continue;
     if (!byComment && (!comment.account || seenAccounts.has(comment.account))) continue;
-    if (exact && phrase !== comment.text.trim()) continue;
+    if (requiresPhrase && !comment.text.includes(phrase)) continue;
     const tagCount = tagTotal(comment);
     if (tagCount < minimum) continue;
     if (!byComment) seenAccounts.add(comment.account);
@@ -188,6 +217,43 @@ function nameSource(row) {
   return active().source?.demo ? '示範資料' : labels[platform];
 }
 
+async function paintPortrait(label) {
+  const target=portraitLabels.get(label);
+  if (!target || target.source!==active().source || target.loading || label.querySelector('canvas.portrait')) return;
+  const data=portraitBooks.get(target.source)?.get(target.account);
+  if (!data) return;
+  // Render the local JPEG bytes without URLs, including in hosts with img-src 'none'.
+  target.loading=true;
+  let bitmap;
+  try {
+    const bytes=Uint8Array.from(atob(data.slice(data.indexOf(',')+1)),c=>c.charCodeAt(0));
+    bitmap=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+    if (bitmap.width!==128 || bitmap.height!==128) throw new Error();
+    if (target!==portraitLabels.get(label) || target.source!==active().source || !label.isConnected) return;
+    const photo=document.createElement('canvas');
+    photo.width=photo.height=128;
+    photo.className='portrait';
+    photo.setAttribute('aria-hidden','true');
+    photo.getContext('2d').drawImage(bitmap,0,0);
+    if (target.badge) label.replaceChildren(photo);
+    else label.prepend(photo);
+  } catch {
+    if (portraitBooks.get(target.source)?.get(target.account)===data)
+      portraitBooks.get(target.source).delete(target.account);
+  } finally {
+    bitmap?.close();
+    target.loading=false;
+  }
+}
+
+function showPortrait(label,row,badge=false) {
+  const source=active().source;
+  if (!source?.chrome || !row.account || !row.name || row.byPage) return;
+  label.classList.add('portrait-target');
+  portraitLabels.set(label,{source,account:row.account,badge});
+  paintPortrait(label);
+}
+
 function nameLabel(row) {
   // Never turn a comment ID or a display name into a profile URL.
   const profile = authorProfileLink(row);
@@ -201,6 +267,7 @@ function nameLabel(row) {
     label.title = profile ? '在 Facebook 開啟留言者的個人檔案' : '在 Facebook 開啟這則原留言';
     label.setAttribute('aria-label', row.name + (profile ? '，在 Facebook 開啟個人檔案' : '，在 Facebook 開啟原留言'));
   } else if (platform === 'fb' && !row.name) label.className = 'missing';
+  showPortrait(label,row);
   return label;
 }
 
@@ -243,13 +310,14 @@ function say(message, error = false) {
 }
 
 function drawBlocker(activity, eligible, want, invalidMentions) {
+  if (chromeLocked()) return '請先確認 Chrome 擴充功能已連線。';
   if (busy) return '請等目前的載入作業完成。';
   if (activity.draw) return '候選順序已固定。';
   if (!activity.comments.length) return '請先匯入貼文留言。';
   if (invalidMentions) return '請修正最少標註人數。';
   if (activity.commentMode === 'exact') {
     if (!activity.phrase.trim()) return '請輸入指定留言文字。';
-    if (!eligible) return '目前沒有可抽選的留言符合指定文字。請核對文字和標點，或依活動規則選「有留言即可」。';
+    if (!eligible) return '目前沒有符合條件的留言。請確認留言包含指定文字，並核對其他抽獎條件。';
   }
   if (!eligible) return '目前沒有可抽選的留言，請核對抽獎條件。';
   if (!Number.isInteger(want) || want < 1 || want > 1000) return '請填入 1 到 1000 的整數作為得獎名額。';
@@ -260,12 +328,25 @@ function drawBlocker(activity, eligible, want, invalidMentions) {
 // Only switch the import controls. The roster, draft fields and draw stay
 // with their platform, including when adding names to an existing API import.
 function renderMethod() {
-  const free = platform === 'fb' && methods[platform] === 'free';
+  const free = chromeMode();
+  const locked = chromeLocked();
+  main.dataset.chromeState = free ? chromeCheck : 'inactive';
+  main.dataset.chromeLocked = String(locked);
+  for (const id of ['draw-caption','import-heading','demo','source','notice']) $(id).hidden = locked;
+  for (const id of ['draw-conditions','draw-review']) {
+    const panel = $(id);
+    panel.hidden = locked;
+    panel.inert = locked;
+  }
+  $('chrome-setup').hidden = !free || chromeCheck === 'connected' || chromeCheck === 'received' ||
+    (locked && Boolean(active().draw));
+  if (locked && active().draw) showProbe('請回到「金鑰」繼續核對這次抽獎。');
   $('method-free').hidden = platform !== 'fb';
   $('method-free').setAttribute('aria-pressed', String(free));
   $('method-key').setAttribute('aria-pressed', String(!free));
   $('free-panel').hidden = !free;
   $('key-panel').hidden = free;
+  $('key-panel').inert = free;
   $('method-free').disabled = $('method-key').disabled = busy || loginBusy;
 }
 
@@ -273,12 +354,13 @@ function selectMethod(method) {
   if (busy || loginBusy || platform !== 'fb' || method === methods[platform]) return;
   methods[platform] = method;
   say('');
-  renderMethod();
+  render();
   syncReceiver();
 }
 
 function render() {
   renderMethod();
+  const locked = chromeLocked();
   const activity = active();
   const draw = activity.draw;
   const entries = draw?.rows ?? qualified(activity);
@@ -301,13 +383,14 @@ function render() {
   for (const field of checks) {
     const input = $('require-' + field);
     input.checked = activity[field];
-    input.disabled = busy || Boolean(draw);
+    input.disabled = locked || busy || Boolean(draw);
   }
   $('mention-minimum').setAttribute('aria-invalid', String(invalidMentions));
   $('mention-help').textContent = invalidMentions
     ? '請輸入 0 或正整數，留空則不限制。'
     : platform === 'ig' ? '同一則留言中不重複的 @帳號，不含自己。'
-    : '每則留言依標註連結計算，沒有連結時辨識 @帳號。重複及自己不計。金鑰僅能核對文字。';
+    : chromeMode() ? '每則留言合計標註連結和文字 @帳號。重複標註與自己不計。'
+    : '金鑰匯入僅能辨識文字中的 @帳號。重複標註與自己不計。';
   $('access-label').textContent = labels[platform] + (tokens.has(platform) ? ' 權杖已設定' : ' 存取權杖設定');
   $('token-help').textContent = platform === 'fb'
     ? '請用粉專的 Page Access Token，關閉小工具後即清除。若使用 App Secret，請改用上方的首次設定。'
@@ -340,15 +423,15 @@ function render() {
   $('post-link').hidden = !link;
   $('post-link').href = link || '#';
   $('chrome-import').hidden = platform !== 'fb';
-  $('chrome-start').hidden = receiving;
-  $('chrome-stop').hidden = !receiving;
-  for (const id of ['chrome-start','chrome-folder','chrome-setup-start']) {
+  $('chrome-start').hidden = receiving || Boolean(avatarTransfer) || (locked && chromeCheck !== 'error');
+  for (const id of ['chrome-start','chrome-setup-start']) {
     $(id).disabled = busy || Boolean(draw) || platform !== 'fb';
   }
   for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
-    $(id).disabled = busy || (Boolean(draw) && !['fb','ig','post-url','import-url'].includes(id));
+    $(id).disabled = busy || (locked && id !== 'fb' && id !== 'ig') ||
+      (Boolean(draw) && !['fb','ig','post-url','import-url'].includes(id));
   }
-  const editingLogin = busy || Boolean(draw) || loginBusy || ['waiting','connecting'].includes(loginStatus);
+  const editingLogin = locked || busy || Boolean(draw) || loginBusy || ['waiting','connecting'].includes(loginStatus);
   if (loginBusy) $('fb').disabled = $('ig').disabled = $('meta-cancel').disabled = true;
   for (const id of ['meta-connect','meta-save','meta-clear','meta-app-id','meta-config-id','meta-app-secret']) {
     $(id).disabled = editingLogin;
@@ -361,10 +444,10 @@ function render() {
   $('draw').disabled = Boolean(blocked);
   $('draw-help').textContent = blocked;
   $('selection').hidden = activity.posts.length === 0;
-  $('review-actions').hidden = !draw;
-  const preview = !draw && platform === 'fb' && eligible > 0;
+  $('review-actions').hidden = locked || !draw;
+  const preview = !locked && !draw && platform === 'fb' && eligible > 0;
   $('export-preview').hidden = !preview;
-  $('table').hidden = !draw && !preview;
+  $('table').hidden = locked || (!draw && !preview);
   $('review-title').textContent = preview ? '抽獎名單預覽' : '候選人與資格核對';
   $('name-column').textContent = platform === 'fb' ? '姓名' : '帳號';
   const rows = $('rows');
@@ -373,7 +456,7 @@ function render() {
   $('candidate-name').replaceChildren();
   $('winner-list').replaceChildren();
   $('winner-section').hidden = true;
-  if (!draw && !preview) {
+  if (locked || (!draw && !preview)) {
     $('review-summary').textContent = '抽獎後會顯示候選順序與核對狀態。';
     return;
   }
@@ -465,6 +548,7 @@ function selectPlatform(next) {
 }
 
 async function api(action, input = {}) {
+  if (chromeMode()) return;
   const activity = active();
   const assetId = activity.assetId;
   const token = $('token').value.trim() || (!assetId && tokens.get(platform));
@@ -635,6 +719,7 @@ async function disconnectMeta(clear = false) {
 
 function importUrl(event) {
   event.preventDefault();
+  if (chromeMode()) return;
   const value = $('post-url').value.trim();
   let url;
   try { url = new URL(value); } catch { return say('請輸入完整的貼文網址。', true); }
@@ -694,6 +779,19 @@ function chromeRoster(data) {
   return {comments, ids, excluded, title:data.pageName.trim() || owner, link:data.postUrl};
 }
 
+// Meta's plain message may be longer, but often omits Facebook's inline
+// mention markers. Keep its suffix when the visible text aligns.
+function pairedText(original, match) {
+  if (!original) return match.text;
+  if (!match.tagCount || !match.text.includes('@') || original.includes(match.text)) return original;
+  let cursor = 0;
+  for (const ch of match.text) {
+    if (original.startsWith(ch,cursor)) cursor += ch.length;
+    else if (ch !== '@') return match.text;
+  }
+  return match.text + original.slice(cursor);
+}
+
 function useChromePost(data) {
   const activity = active();
   if (platform !== 'fb' || activity.draw) throw new Error('請先切回 Facebook 並清除抽獎結果。');
@@ -710,7 +808,7 @@ function useChromePost(data) {
       comments = activity.comments.map((old,i) => {
         const match = incoming.ids.get(keys[i]);
         return {...match, byPage:match.byPage || old.byPage === true,
-          text:paired && old.text ? old.text : match.text};
+          text:paired ? pairedText(old.text,match) : match.text};
       });
     } else if (keys.some(id => incoming.ids.has(id))) {
       throw new Error('新舊留言編號只有部分相符，已保留原名單。請重新載入同一篇貼文的完整留言。');
@@ -729,6 +827,7 @@ function useChromePost(data) {
   $('chrome-setup').open = false;
   say('');
   chromeStatus('已核對 ' + comments.length + ' 則，排除粉專 ' + excluded + ' 則。' + eligible + ' 則客戶留言都有姓名、個人檔案和原留言連結。');
+  return activity.source;
 }
 
 // Serialise the native calls so a late close cannot cancel a newer listener.
@@ -747,6 +846,7 @@ function canReceive() {
   return drawTabActive && platform === 'fb' && methods.fb === 'free' && !active().draw && !busy;
 }
 function syncReceiver() {
+  if (!chromeMode() || !drawTabActive) chromeCheck = state.fb.source?.chrome ? 'received' : 'checking';
   if (canReceive()) receiveChrome();
   else stopReceiver();
 }
@@ -758,10 +858,12 @@ window.addEventListener('message', event => {
   syncReceiver();
 });
 function stopReceiver(text = '', error = false) {
-  if (!receiving) return;
+  if (!receiving && !avatarTransfer) return;
+  avatarTransfer=null;
   clearTimeout(pollTimer);
   const generation = ++receiverGeneration;
   receiving = false;
+  if (error) chromeCheck = 'error';
   chromeStatus(text,error);
   showProbe('');
   render();
@@ -769,46 +871,112 @@ function stopReceiver(text = '', error = false) {
     if (generation === receiverGeneration) chromeStatus('接收服務無法連線，會在時限到達後自動關閉。',true);
   });
 }
+function collectPortraits(session,source,generation) {
+  const photos=new Map();
+  const accounts=new Map(active().comments.filter(row=>!row.byPage && row.account)
+    .map(row=>[row.commentId,row.account]));
+  const total=new Set(accounts.values()).size;
+  const report=done=>showProbe('名單已接收，' + (done ? '已收到 ' : '正在接收 ') +
+    photos.size + ' / ' + total + ' 位留言者的頭像。',true);
+  report(false);
+  portraitBooks.set(source,photos);
+  const transfer=avatarTransfer={session,source};
+  $('chrome-start').hidden=true;
+  const valid=()=>generation===receiverGeneration && avatarTransfer===transfer && active().source===source;
+  const deadline=Date.now()+45000;
+  const poll=async()=>{
+    if (!valid()) return;
+    try {
+      const batch=await receiverCall('poll');
+      if (!valid()) return;
+      if (batch.state!=='avatars' || batch.avatarSession!==session || !Array.isArray(batch.items) ||
+          batch.items.length>12 || Date.now()>deadline) throw new Error();
+      for (const item of batch.items) {
+        const account=accounts.get(item?.id);
+        if (!account || photos.has(account) || typeof item.data!=='string' || item.data.length>32768 ||
+            !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(item.data)) continue;
+        photos.set(account,item.data);
+      }
+      // Update visible badges in place even during a draw. No form, scroll,
+      // verification choice or random ordering is reset by a late photo.
+      if (batch.items.length) document.querySelectorAll('.portrait-target').forEach(paintPortrait);
+      report(batch.done);
+      if (batch.done) {
+        avatarTransfer=null;
+        $('chrome-start').hidden=Boolean(active().draw);
+      }
+      else pollTimer=setTimeout(poll,batch.items.length ? 35 : 230);
+    } catch {
+      if (valid()) {
+        showProbe('頭像傳送中斷，已保留名單與收到的頭像。',true);
+        avatarTransfer=null;
+        $('chrome-start').hidden=Boolean(active().draw);
+        receiverCall('close').catch(()=>{});
+      }
+    }
+  };
+  void poll();
+}
+
 function receiveChrome() {
-  if (receiving || !canReceive()) return;
+  if (receiving || avatarTransfer || !canReceive()) return;
   const generation = ++receiverGeneration;
   receiving = true;
-  let connected = false;
-  let prompted = false;
-  let probing = Date.now();
-  showProbe('正在檢查 Chrome 擴充功能…');
-  chromeStatus('等待傳送中。請在 Chrome 的活動貼文點「留言抽獎」。');
-  render();
+  let connected, prompted, probing;
+  const beginProbe = () => {
+    connected = false;
+    prompted = false;
+    probing = Date.now();
+    chromeCheck = 'checking';
+    $('chrome-setup').open = false;
+    showProbe('正在檢查 Chrome 擴充功能…');
+    chromeStatus();
+    render();
+  };
+  beginProbe();
   const check = async action => {
     if (generation !== receiverGeneration) return;
     try {
       const result = await receiverCall(action);
       if (generation !== receiverGeneration) return;
+      if (action === 'start') legacySetup = result.legacySetup === true;
       if (!canReceive()) return stopReceiver();
       if (result.state === 'ready') {
-        useChromePost(result.payload);
+        const source=useChromePost(result.payload);
         receiving = false;
-        showProbe('Chrome 擴充功能已連線，名單已接收。',true);
-        $('chrome-setup').open = false;
+        const legacy = chromeCheck === 'legacy';
+        chromeCheck = legacy ? 'legacy' : source ? 'received' : 'connected';
+        showProbe(legacy ? '舊版插件已連線。請更新插件，讓小視窗關閉後仍能傳送名單與頭像。' :
+          source ? 'Chrome 擴充功能已連線，名單已接收。' : 'Chrome 擴充功能已連線。',!legacy);
+        $('chrome-setup').open = legacy;
         render();
+        if (source && typeof result.avatarSession==='string' && /^[a-f0-9]{32}$/.test(result.avatarSession))
+          collectPortraits(result.avatarSession,source,generation);
+        else if (result.avatarSession) receiverCall('close').catch(()=>{});
       } else if (result.state === 'waiting') {
-        if (result.extensionReady && !connected) {
-          connected = true;
-          showProbe('Chrome 擴充功能已連線，正在自動接收。',true);
-          $('chrome-setup').open = false;
-        } else if (connected && !result.extensionReady && action === 'poll') {
-          connected = false;
-          prompted = false;
-          probing = Date.now();
-          showProbe('正在檢查 Chrome 擴充功能…');
-        }
+        const version = result.extensionVersion || 'unknown';
+        if (result.extensionReady === true && connected !== version) {
+          connected = version;
+          const legacy = version === 'legacy' || /^2026\.12\.15\.[1-5]$/.test(version);
+          chromeCheck = legacy ? 'legacy' : 'connected';
+          const label = version === 'unknown' ? '' : ' v' + version;
+          showProbe(legacy ? '舊版插件已連線。請在 Chrome 的插件卡片按「重新載入」，更新至 2026.12.15.6。'
+            : 'Chrome 擴充功能' + label + ' 已連線，正在自動接收。',!legacy);
+          chromeStatus(legacy ? '更新後，回到活動貼文點一次插件，就會自動讀取與傳送。'
+            : '在已登入 Facebook 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。');
+          $('chrome-setup').open = legacy;
+          render();
+        } else if (connected && result.extensionReady !== true && action === 'poll') beginProbe();
         if (!connected && !prompted && Date.now() - probing >= 1800) {
           prompted = true;
+          chromeCheck = 'missing';
           showProbe('尚未收到擴充功能回應。若未安裝，請依下方步驟設定。已安裝請開啟 Chrome，點「留言抽獎」即可連線。');
           $('chrome-setup').open = true;
+          render();
         }
         pollTimer = setTimeout(() => check('poll'), 1000);
       } else if (result.state === 'expired' && action === 'poll') {
+        if (connected) beginProbe();
         void check('start');
       } else stopReceiver('接收已停止，請按「重新接收」。',true);
     } catch (error) {
@@ -818,30 +986,36 @@ function receiveChrome() {
   void check('start');
 }
 $('chrome-start').onclick = receiveChrome;
-$('chrome-stop').onclick = () => stopReceiver('已停止接收。');
-$('chrome-setup-done').onclick = () => { $('chrome-setup').open = false; };
-$('chrome-setup-start').onclick = async () => {
+$('chrome-setup-start').onclick = async event => {
+  if (!event.isTrusted || $('chrome-setup-start').disabled) return;
   const label=$('chrome-install-status');
-  label.textContent='正在準備安裝資料夾…';
+  label.textContent='正在複製路徑並開啟 Chrome 的「管理擴充功能」…';
   $('chrome-setup-start').disabled=true;
   try {
     const result = await localRequest('/chrome/setup');
+    if (legacySetup) {
+      // A .15 shell opens Chrome correctly but copies its old embedded folder.
+      const current = await localRequest('/chrome/start',{copyDevExtension:true});
+      if (!current.copied) {
+        label.textContent='請手動複製新版資料夾路徑 ' + current.folder;
+        return;
+      }
+      result.copied=true;
+    }
     label.textContent=(result.copied ? '已複製擴充功能路徑。' : '未能複製，請從開啟的資料夾複製路徑。') +
-      (result.opened ? '請在 Chrome 完成上方兩步。' : '請在 Chrome 網址列開啟 chrome://extensions/ 。');
+      (result.opened ? '已開啟「管理擴充功能」，請完成其餘步驟。' :
+        '未能確認管理頁。請在 Chrome 右上角選「⋮ → 擴充功能 → 管理擴充功能」。');
   } catch {
-    label.textContent='請按下方按鈕開啟資料夾，再到 Chrome 的 chrome://extensions/ 選取該資料夾。';
+    label.textContent='無法準備插件。請確認主程式所在資料夾可以寫入，再按「打開」。';
   } finally { render(); }
 };
-$('chrome-folder').onclick = async () => {
-  try { await localRequest('/chrome/folder'); }
-  catch { chromeStatus('無法開啟擴充功能資料夾。請確認已更新小工具。',true); }
-};
 window.addEventListener('pagehide', () => {
-  if (receiving) void fetch('/chrome/close',{method:'POST',keepalive:true,
+  if (receiving || avatarTransfer) void fetch('/chrome/close',{method:'POST',keepalive:true,
     headers:{'Content-Type':'application/json','X-Draw-Meta':'1'},body:'{}'}).catch(()=>{});
 });
 
 function loadDemo() {
+  if (chromeLocked() || active().draw || busy) return;
   stopReceiver();
   const activity = active();
   const simulated = platform === 'ig'
@@ -894,6 +1068,7 @@ function drawAwardPage() {
     badge.className = 'award-initial';
     badge.setAttribute('aria-hidden','true');
     badge.textContent = row.name ? initial(name) : '★';
+    showPortrait(badge,row,true);
     label.className = 'award-name';
     label.dir = 'auto';
     label.textContent = name;
@@ -915,7 +1090,7 @@ function cleanAward(clean) {
   else $('award-clean').focus({preventScroll:true});
 }
 $('show-winners').onclick = () => {
-  if (!awardNames().length) return;
+  if (chromeLocked() || !awardNames().length) return;
   previousScroll = window.scrollY;
   awardPage = 0;
   $('award-event').value = active().awardTitle ?? '中獎名單';
@@ -943,7 +1118,7 @@ awardSection.addEventListener('click',event => {
   if ($('award-tools').hidden && !$('award-tools').contains(event.target)) cleanAward(false);
 });
 window.addEventListener('keydown',event => {
-  if (awardSection.hidden || event.isComposing) return;
+  if (chromeLocked() || awardSection.hidden || event.isComposing) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     if ($('award-tools').hidden) cleanAward(false);
@@ -995,7 +1170,7 @@ function verification(activity, row, field) {
 }
 
 function verdict(status) {
-  if ($(status).disabled) return;
+  if (chromeLocked() || $(status).disabled) return;
   const draw = active().draw;
   if (!draw || draw.rows.filter(row => row.status === 'pass').length >= draw.want) return;
   const candidate = draw.rows.find(row => row.status === 'pending');
@@ -1029,6 +1204,7 @@ function resultsCsv() {
 }
 
 function downloadText(filename, content, type) {
+  if (chromeLocked()) return;
   const url = URL.createObjectURL(new Blob(['\uFEFF', content], {type:type + ';charset=utf-8'}));
   const link = document.createElement('a');
   link.href = url;
@@ -1074,10 +1250,10 @@ $('phrase').oninput = event => { active().phrase = event.target.value; render();
 $('mention-minimum').oninput = event => { active().mentionMinimum = event.target.value; render(); };
 $('quantity').oninput = event => { active().quantity = event.target.value; render(); };
 $('draw').onclick = () => {
-  if ($('draw').disabled) return;
-  stopReceiver();
+  if (chromeLocked() || $('draw').disabled) return;
+  if (!avatarTransfer) stopReceiver();
   const activity = active();
-  activity.draw = {rows: shuffled(qualified(activity)), want: Number(activity.quantity)};
+  activity.draw = {rows: shuffled(qualified(activity)), want: Number(activity.quantity), fromChromeView:chromeMode()};
   activity.page = 0;
   render();
   $(activity.like ? 'review-like' : activity.share ? 'review-share' : 'pass').focus();
@@ -1103,8 +1279,17 @@ $('reset').onclick = () => {
   active().page = 0;
   render();
 };
+let hotReloadUntil = 0;
+// Both the portable host and the development host update in this window.
+window.addEventListener('message', event => {
+  const studio = 'https://camp168-qr.local';
+  if (event.origin !== studio || event.source !== window.parent || event.data?.type !== 'camp168:prepare-update' ||
+      typeof event.data.nonce !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(event.data.nonce)) return;
+  hotReloadUntil = Date.now() + 3000;
+  window.parent.postMessage({type:'camp168:update-ready',nonce:event.data.nonce},studio);
+});
 window.addEventListener('beforeunload', event => {
-  if (Object.values(state).some(activity => activity.draw)) event.preventDefault();
+  if (Date.now() >= hotReloadUntil && Object.values(state).some(activity => activity.draw)) event.preventDefault();
 });
 render();
 refreshLogin();

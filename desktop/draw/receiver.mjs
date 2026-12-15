@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
+import {randomBytes} from 'node:crypto';
 
 const host = '127.0.0.1';
 const port = 18789;
@@ -8,6 +9,11 @@ const schema = 'camp168-facebook-v1';
 const lifetime = 150_000;
 const extensionFreshness = 70_000;
 const maxBytes = 8 * 1024 * 1024;
+const avatarLifetime = 30_000;
+const avatarBatch = 12;
+const maxAvatar = 32768;
+const jpegPrefix = 'data:image/jpeg;base64,';
+const jpegEnd = Buffer.from([0xff,0xd9]);
 
 // Keep only the expected wire format in memory. The draw UI separately
 // checks the post, profile URLs, comment IDs and completeness before import.
@@ -24,9 +30,93 @@ function validRoster(value) {
         : Object.keys(row).length === 6));
 }
 
+function validAvatar(data) {
+  if (typeof data !== 'string' || data.length > maxAvatar || !data.startsWith(jpegPrefix)) return false;
+  const source = data.slice(jpegPrefix.length);
+  const bytes = Buffer.from(source,'base64');
+  if (bytes.toString('base64') !== source || bytes.length < 24 || bytes.readUInt16BE(0) !== 0xffd8 ||
+      bytes.readUInt16BE(bytes.length-2) !== 0xffd9) return false;
+  // Require a 128x128 frame before the first scan. Read segment lengths
+  // rather than looking for a byte pattern that can also occur in metadata.
+  let frame = false;
+  for (let pos=2; pos<bytes.length-2;) {
+    if (bytes[pos++] !== 0xff) return false;
+    while (bytes[pos] === 0xff) pos++;
+    const marker = bytes[pos++];
+    if (pos+2 > bytes.length-2 || marker === 0xd9) return false;
+    const size = bytes.readUInt16BE(pos);
+    if (size < 2 || pos+size > bytes.length-2) return false;
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      if (frame || size < 11 || bytes[pos+2] !== 8 ||
+          bytes.readUInt16BE(pos+3) !== 128 || bytes.readUInt16BE(pos+5) !== 128) return false;
+      frame = true;
+    }
+    if (marker === 0xda) return frame && size >= 8 && pos+size < bytes.length-2 &&
+      bytes.indexOf(jpegEnd,pos+size) === bytes.length-2;
+    pos += size;
+  }
+  return false;
+}
+
+function avatarProfiles(roster) {
+  const profiles = new Map();
+  const owner = /^https:\/\/www\.facebook\.com\/([a-z0-9][a-z0-9._-]{0,99})\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.exec(roster.postUrl)?.[1].toLowerCase();
+  if (!owner || roster.expected !== roster.comments.length) return profiles;
+  for (const row of roster.comments) {
+    const match = /^https:\/\/www\.facebook\.com\/(?:profile\.php\?id=(\d{1,30})|([a-z0-9][a-z0-9._-]{0,99})\/?)$/i.exec(row.profileUrl);
+    const key = (match?.[1] || match?.[2] || '').toLowerCase();
+    // Leave duplicate IDs ineligible even if one copy would be eligible.
+    const valid = !profiles.has(row.id) && !row.byPage && key && key !== owner &&
+      row.commentUrl === roster.postUrl + '?comment_id=' + row.id;
+    profiles.set(row.id,valid ? key : null);
+  }
+  return profiles;
+}
+
+function finishAvatars(session) {
+  const avatars = session.avatars;
+  if (!avatars || avatars.done) return;
+  avatars.done = true;
+  clearTimeout(avatars.timer);
+  avatars.profiles.clear();
+  avatars.seen.clear();
+  // Only stop the network listener. A pending roster and accepted batches
+  // must still be delivered even if the first desktop poll was delayed.
+  if (session.server.listening) session.server.close();
+}
+
+function acceptAvatars(value,session,reply) {
+  const avatars = session.avatars;
+  if (!value || value.session !== avatars.token) return reply(403);
+  if (Object.keys(value).length !== 3 || typeof value.done !== 'boolean' ||
+      !Array.isArray(value.items) || value.items.length > avatarBatch) return reply(400);
+  const profiles = new Set();
+  let total = avatars.bytes;
+  for (const item of value.items) {
+    const profile = avatars.profiles.get(item?.id);
+    if (!profile || avatars.seen.has(profile) || profiles.has(profile) ||
+        Object.keys(item).length !== 2 || !validAvatar(item.data)) return reply(400);
+    total += item.data.length;
+    if (total > maxBytes) return reply(413);
+    profiles.add(profile);
+  }
+  // Commit the whole batch only after checking every item. Keep the total
+  // across polls, so draining the queue cannot bypass the session budget.
+  avatars.bytes = total;
+  for (const profile of profiles) avatars.seen.add(profile);
+  if (value.items.length) avatars.batches.push(value.items);
+  if (value.done) finishAvatars(session);
+  reply(200,{ok:true});
+}
+
 function receive(req, res, session) {
   const headers = req.headers;
   const status = req.url === '/status';
+  const withAvatars = req.url === '/roster?avatars=1';
+  const batch = req.url === '/avatars';
+  const accepting = () => batch
+    ? session.avatars && !session.avatars.done && (session.state === 'ready' || session.state === 'avatars')
+    : session.state === 'waiting' && (status || withAvatars || req.url === '/roster');
   const reply = (code, body = {ok:false}) => {
     res.writeHead(code, {
       'Cache-Control':'no-store', 'Connection':'close',
@@ -36,7 +126,7 @@ function receive(req, res, session) {
   };
   if (req.headersDistinct.host?.length !== 1 || headers.host !== host + ':' + port ||
       req.headersDistinct.origin?.length !== 1 || headers.origin !== origin ||
-      (!status && req.url !== '/roster') || session.state !== 'waiting') return reply(403);
+      !accepting()) return reply(403);
   if (req.method === 'OPTIONS') {
     const allowed = status ? ['content-type','x-camp168'] : ['content-type'];
     const requested = headers['access-control-request-headers'] || '';
@@ -47,11 +137,12 @@ function receive(req, res, session) {
     res.setHeader('Access-Control-Allow-Headers', allowed.join(', '));
     return reply(204);
   }
-  if (req.method !== 'POST' || (status && headers['x-camp168'] !== 'check')) return reply(403);
+  const probe = status && /^check(?:\/(\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,5}))?$/.exec(headers['x-camp168']);
+  if (req.method !== 'POST' || (status && !probe)) return reply(403);
   res.setHeader('Access-Control-Allow-Origin', origin);
   if (req.headersDistinct['content-type']?.length !== 1 || headers['content-encoding'] ||
       !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(headers['content-type'])) return reply(415);
-  const limit = status ? 2 : maxBytes;
+  const limit = status ? 2 : batch ? avatarBatch*(maxAvatar+128)+256 : maxBytes;
   if (Number(headers['content-length']) > limit) return reply(413);
   const chunks = [];
   let size = 0;
@@ -64,20 +155,31 @@ function receive(req, res, session) {
   });
   req.on('end', () => {
     if (res.writableEnded || res.destroyed) return;
-    if (session.state !== 'waiting') return reply(409);
+    if (!accepting()) return reply(409);
     let roster;
     try {
       const body = new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks));
       if (status) {
         if (body !== '' && body !== '{}') return reply(400);
+        session.extensionVersion = probe[1] || 'legacy';
         session.extensionUntil = Date.now() + extensionFreshness;
         return reply(200,{service:schema,state:'waiting'});
       }
       roster = JSON.parse(body);
+      if (batch) return acceptAvatars(roster,session,reply);
       if (!validRoster(roster)) return reply(400);
     } catch { return reply(400); }
     session.state = 'ready';
     session.payload = roster;
+    if (withAvatars) {
+      const token = randomBytes(16).toString('hex');
+      session.avatars = {token,profiles:avatarProfiles(roster),seen:new Set(),batches:[],bytes:0,done:false,
+        timer:setTimeout(()=>finishAvatars(session),avatarLifetime)};
+      // A roster arriving near the original deadline gets a full transfer
+      // window. Uncollected data still has a finite in-memory lifetime.
+      session.armExpiry();
+      return reply(200,{ok:true,avatarSession:token});
+    }
     session.server.close();
     reply(200, {ok:true});
   });
@@ -94,6 +196,10 @@ export function createReceiver() {
       current.state = 'idle';
       current.payload = undefined;
       clearTimeout(current.timer);
+      if (current.avatars) {
+        clearTimeout(current.avatars.timer);
+        current.avatars = undefined;
+      }
       if (current.server.listening) current.server.close();
       current.server.closeAllConnections();
       current = undefined;
@@ -127,14 +233,31 @@ export function createReceiver() {
         expired = true;
       }
     };
-    server.on('error', expire);
-    session.timer = setTimeout(expire, lifetime);
+    server.on('error', () => session.avatars ? finishAvatars(session) : expire());
+    session.armExpiry = () => {
+      clearTimeout(session.timer);
+      session.timer = setTimeout(expire,lifetime);
+    };
+    session.armExpiry();
     session.state = 'waiting';
     return {state:'waiting'};
   }
   function poll() {
+    if (current?.avatars) {
+      const {token:avatarSession,batches,done} = current.avatars;
+      if (current.state === 'ready') {
+        const payload = current.payload;
+        current.payload = undefined;
+        current.state = 'avatars';
+        return {state:'ready',payload,avatarSession};
+      }
+      const items = batches.shift() || [];
+      const finished = done && !batches.length;
+      if (finished) close();
+      return {state:'avatars',avatarSession,items,done:finished};
+    }
     if (current?.state === 'waiting' && current.extensionUntil > Date.now())
-      return {state:'waiting',extensionReady:true};
+      return {state:'waiting',extensionReady:true,extensionVersion:current.extensionVersion};
     if (current?.state !== 'ready') return {state:current ? 'waiting' : expired ? 'expired' : 'idle'};
     const payload = current.payload;
     close();

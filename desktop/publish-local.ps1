@@ -1,17 +1,16 @@
 #requires -Version 7.2
 param(
-    [Parameter(Mandatory)][string] $WebView2Package,
-    [switch] $Watch
+    [Parameter(Mandatory,ParameterSetName='Publish')][string] $WebView2Package,
+    [Parameter(ParameterSetName='Publish')][switch] $Watch,
+    [Parameter(Mandatory,ParameterSetName='Retire')][ValidatePattern('^[A-F0-9]{64}$')][string] $RetireHash
 )
 $ErrorActionPreference = 'Stop'
-$package = (Get-Item -LiteralPath $WebView2Package -ErrorAction Stop).FullName
 $base = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $project = Join-Path $base '開發原始碼\camp168-qr-studio'
-$previous = Join-Path $base '上一版'
 $control = Join-Path $project '.openai'
-$ready = Join-Path $control 'studio-ready.sha256'
+$ready = Join-Path $control 'studio-installed.sha256'
 $published = Join-Path $control 'studio-published.sha256'
-$buildNode = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$runtimeReceipt = Join-Path $control 'studio-runtime.txt'
 $live = Join-Path $base '美工必備小工具.exe'
 $build = Join-Path $PSScriptRoot 'build.ps1'
 if ($PSScriptRoot -ne (Join-Path $project 'desktop') -or $base -notmatch '^[A-Za-z]:\\') {
@@ -34,11 +33,49 @@ function Get-StudioVersion([string]$Path) {
     return [Version]::new($info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart)
 }
 
-function Get-BackupName([Version]$Version) {
-    $label = if ($Version.Major -lt 1000) { $Version.ToString(3) }
-             else { '{0}.{1:00}.{2:00}.{3}' -f $Version.Major,$Version.Minor,$Version.Build,$Version.Revision }
-    return "CAMP168-QR-$label.exe"
+# The old image is needed only while verifying the atomic replacement.
+# A mapped Windows image can be renamed even when it cannot yet be deleted.
+function Remove-RetiredStudio([string]$Hash, [switch]$Wait) {
+    if ($Hash -cnotmatch '^[A-F0-9]{64}$') { throw '無效的暫存檔識別碼。' }
+    foreach ($dir in $base,(Join-Path $base '開發原始碼'),$project,$control) { Assert-StudioPath $dir }
+    $path = Join-Path $control "retired-$Hash.tmp"
+    while ([IO.File]::Exists($path)) {
+        $oldVersion = Get-StudioVersion $path
+        if ((Get-StudioVersion $live) -le $oldVersion -or (Get-FileHash -LiteralPath $path).Hash -cne $Hash) {
+            throw '暫存檔或安裝版本有變動，已停止清理。'
+        }
+        try {
+            [IO.File]::Delete($path)
+            return
+        } catch [System.IO.IOException] {
+        } catch [System.UnauthorizedAccessException] {
+        }
+        if (!$Wait) {
+            $arguments = '-NoProfile -NonInteractive -File "' + $PSCommandPath + '" -RetireHash ' + $Hash
+            Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -WindowStyle Hidden -ArgumentList $arguments
+            return
+        }
+        # Wait without repeatedly hashing the entire image while it is locked.
+        for ($i=0; $i -lt 720; $i++) {
+            Start-Sleep -Seconds 5
+            if (![IO.File]::Exists($path)) { return }
+            try {
+                [IO.File]::Open($path,'Open','ReadWrite','None').Dispose()
+                break
+            } catch [System.IO.IOException] {
+            } catch [System.UnauthorizedAccessException] {
+            }
+        }
+    }
 }
+
+if ($RetireHash) {
+    Remove-RetiredStudio -Hash $RetireHash -Wait
+    return
+}
+
+$package = (Get-Item -LiteralPath $WebView2Package -ErrorAction Stop).FullName
+$buildNode = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 function Get-StudioInputs {
     $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.cs' | Sort-Object Name) + (Get-Item -LiteralPath $build)
@@ -72,11 +109,18 @@ function Assert-StudioResources([string]$Path) {
         $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
         try {
             $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            $runtimeOffset = $null
             $names = foreach ($handle in $metadata.ManifestResources) {
                 $resource = $metadata.GetManifestResource($handle)
-                if ($resource.Implementation.IsNil) { $metadata.GetString($resource.Name) }
+                if (!$resource.Implementation.IsNil) { continue }
+                $name = $metadata.GetString($resource.Name)
+                if ($name -ceq 'studio.runtime.dll') {
+                    if ($null -ne $runtimeOffset) { throw '建置包含重複的 studio.runtime.dll。' }
+                    $runtimeOffset = $resource.Offset
+                }
+                $name
             }
-            $required = @('ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
+            $required = @('studio.runtime.dll','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css',
                 'sdk.Microsoft.Web.WebView2.Core.dll','sdk.Microsoft.Web.WebView2.WinForms.dll','sdk.WebView2Loader.dll',
                 'sdk.LICENSE.txt','sdk.NOTICE.txt')
             foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','manifest.json','reader.js','popup.html','popup.css','popup.js','background.js') {
@@ -85,119 +129,100 @@ function Assert-StudioResources([string]$Path) {
             foreach ($name in $required) {
                 if ($name -cnotin $names) { throw "建置缺少必要資源 $name" }
             }
+            # Manifest offsets are relative to the CLR resources directory.
+            # The length prefix is part of that directory but not of the DLL.
+            $headers = $pe.PEHeaders
+            $directory = $headers.CorHeader.ResourcesDirectory
+            [int]$start = 0
+            if (!$headers.TryGetDirectoryOffset($directory,[ref]$start) -or $start -lt 0 -or
+                $runtimeOffset -lt 0 -or $runtimeOffset + 4 -ge $directory.Size) {
+                throw '無法取得 studio.runtime.dll 的資源位置。'
+            }
+            $section = $headers.SectionHeaders[$headers.GetContainingSectionIndex($directory.RelativeVirtualAddress)]
+            $end = [long]$start + $directory.Size
+            if ($end -gt $stream.Length -or $end -gt [long]$section.PointerToRawData + $section.SizeOfRawData) {
+                throw '執行模組的資源目錄超出檔案範圍。'
+            }
+            $stream.Position = $start + $runtimeOffset
+            $reader = [IO.BinaryReader]::new($stream,[Text.Encoding]::UTF8,$true)
+            try { $length = $reader.ReadInt32() } finally { $reader.Dispose() }
+            $offset = $stream.Position
+            if ($length -le 0 -or $offset + $length -gt $end) { throw 'studio.runtime.dll 的長度無效。' }
+            $sha = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+            try {
+                $buffer = [byte[]]::new(65536)
+                $remaining = $length
+                while ($remaining -gt 0) {
+                    $count = $stream.Read($buffer,0,[Math]::Min($remaining,$buffer.Length))
+                    if (!$count) { throw '無法讀取完整的 studio.runtime.dll。' }
+                    $sha.AppendData($buffer,0,$count)
+                    $remaining -= $count
+                }
+                return [pscustomobject]@{Offset=$offset; Length=$length; SHA256=[Convert]::ToHexString($sha.GetHashAndReset())}
+            } finally { $sha.Dispose() }
         } finally { $pe.Dispose() }
     } finally { $stream.Dispose() }
 }
 
-function Move-OlderStudioBackups([Version]$Keep) {
-    foreach ($item in Get-ChildItem -LiteralPath $previous -File -Filter 'CAMP168-QR-*.exe') {
-        try {
-            $path = $item.FullName
-            $version = Get-StudioVersion $path
-            if ($version -ge $Keep -or $item.Name -cne (Get-BackupName $version) -or $item.DirectoryName -ne $previous) { continue }
-            if (-not ('StudioRecycle' -as [type])) {
-                Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class StudioRecycle {
-    [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IFileOperation {
-        void Advise(); void Unadvise(); void SetOperationFlags(uint flags);
-        void SetProgressMessage(); void SetProgressDialog(); void SetProperties(); void SetOwnerWindow();
-        void ApplyPropertiesToItem(); void ApplyPropertiesToItems(); void RenameItem(); void RenameItems();
-        void MoveItem(); void MoveItems(); void CopyItem(); void CopyItems();
-        void DeleteItem(IntPtr item, IntPtr sink); void DeleteItems(); void NewItem(); void PerformOperations();
-        void GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
-    }
-    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, PreserveSig=false)]
-    static extern void SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out IntPtr item);
-    public static void Send(string path) {
-        var op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("3AD05575-8857-4850-9277-11B85BDB8E09")));
-        var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
-        IntPtr item = IntPtr.Zero;
-        try {
-            SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
-            op.SetOperationFlags(0x80000 | 0x100000 | 0x614); // RECYCLEONDELETE, EARLYFAILURE, NO_UI
-            op.DeleteItem(item, IntPtr.Zero);
-            op.PerformOperations();
-            bool aborted;
-            op.GetAnyOperationsAborted(out aborted);
-            if (aborted) throw new InvalidOperationException("Recycle cancelled");
-        } finally {
-            if (item != IntPtr.Zero) Marshal.Release(item);
-            Marshal.FinalReleaseComObject(op);
-        }
-    }
-}
-'@
-            }
-            if (Get-Process -Name $item.BaseName -ErrorAction SilentlyContinue) { throw '備份程式仍在使用中' }
-            # Replacement may leave an older process running under the live name.
-            foreach ($app in Get-Process -Name '美工必備小工具' -ErrorAction SilentlyContinue) {
-                if ($app.MainWindowTitle -notmatch '^美工必備小工具 by yue\s+v(\d+\.\d+\.\d+(?:\.\d+)?)$') {
-                    throw '無法確認執行中的主程式版號'
-                }
-                if ([Version]$Matches[1] -eq $version -or "CAMP168-QR-$($Matches[1]).exe" -eq $item.Name) {
-                    throw '主程式仍在使用這個版本'
-                }
-            }
-            [IO.File]::Open($path,'Open','ReadWrite','None').Dispose()
-            [StudioRecycle]::Send($path)
-        } catch { Write-Warning "保留舊備份 $($item.Name) · $($_.Exception.Message)" }
-    }
+function Get-StudioRuntimeRecord([string]$ExeHash, $Payload) {
+    return ($ExeHash,$Payload.Offset,$Payload.Length,$Payload.SHA256) -join ':'
 }
 
 function Publish-Studio([string]$Inputs) {
     foreach ($dir in $base,(Join-Path $base '開發原始碼'),$project,$PSScriptRoot) { Assert-StudioPath $dir }
     $old = Get-StudioVersion $live
     $before = (Get-FileHash -LiteralPath $live).Hash
-    foreach ($dir in $previous,$control) {
-        [IO.Directory]::CreateDirectory($dir) | Out-Null
-        Assert-StudioPath $dir
-    }
+    [IO.Directory]::CreateDirectory($control) | Out-Null
+    Assert-StudioPath $control
     if (Test-Path -LiteralPath $ready) { Assert-StudioPath $ready }
+    if (Test-Path -LiteralPath $runtimeReceipt) { Assert-StudioPath $runtimeReceipt }
     $fingerprint = Get-StudioPublishHash $Inputs
     if (Test-Path -LiteralPath $published) {
         Assert-StudioPath $published
-        if ((Test-Path -LiteralPath $ready) -and
+        if ((Test-Path -LiteralPath $ready) -and (Test-Path -LiteralPath $runtimeReceipt -PathType Leaf) -and
+            (Get-Item -LiteralPath $runtimeReceipt).Length -le 160 -and
             (Get-Item -LiteralPath $published).Length -eq 129 -and
             (Get-Item -LiteralPath $ready).Length -eq 64 -and
             [IO.File]::ReadAllText($published) -ceq ($fingerprint + ':' + $before) -and
-            [IO.File]::ReadAllText($ready) -ceq $before) {
+            [IO.File]::ReadAllText($ready) -ceq $before -and
+            [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($runtimeReceipt)) -ceq
+                (Get-StudioRuntimeRecord $before (Assert-StudioResources $live))) {
             Write-Output "相同內容已發佈，沿用 $old"
             return
         }
     }
-    $keep = Join-Path $previous (Get-BackupName $old)
-    if (Test-Path -LiteralPath $keep) { throw "備份已存在，未覆寫 $keep" }
+    $keep = Join-Path $control "retired-$before.tmp"
+    if (Test-Path -LiteralPath $keep) { throw "暫存檔已存在，未覆寫 $keep" }
     $stage = Join-Path $control ('publish-' + [Guid]::NewGuid().ToString('N'))
     $artifact = Join-Path $stage 'studio.exe'
-    $signal = Join-Path $stage 'studio-ready.sha256'
+    $signal = Join-Path $stage 'studio-installed.sha256'
     $record = Join-Path $stage 'studio-published.sha256'
+    $runtimeStage = Join-Path $stage 'studio-runtime.txt'
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {
         & $build -WebView2Package $package -OutputPath $artifact -NodePath $buildNode | Out-Null
         $new = Get-StudioVersion $artifact
         if ($new -le $old) { throw "建置版號 $new 未高於 $old" }
-        Assert-StudioResources $artifact
+        $payload = Assert-StudioResources $artifact
         $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash
         [IO.File]::WriteAllText($signal,$hash,[Text.Encoding]::ASCII)
         [IO.File]::WriteAllText($record,($fingerprint + ':' + $hash),[Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText($runtimeStage,(Get-StudioRuntimeRecord $hash $payload),[Text.Encoding]::ASCII)
         if ((Get-StudioInputs) -ne $Inputs -or (Get-StudioPublishHash $Inputs) -ne $fingerprint -or
             (Get-FileHash -LiteralPath $live).Hash -ne $before -or
-            (Test-Path -LiteralPath $keep)) { throw '建置期間來源、主程式或備份已變更，取消本次安裝。' }
+            (Test-Path -LiteralPath $keep)) { throw '建置期間來源、主程式或暫存檔已變更，取消本次安裝。' }
         [IO.File]::Replace($artifact,$live,$keep)
         if ((Get-FileHash -LiteralPath $live).Hash -ne $hash -or (Get-FileHash -LiteralPath $keep).Hash -ne $before) {
-            throw '安裝或備份檔案雜湊不符，未發出更新通知。'
+            throw '主程式或暫存檔雜湊不符，未寫入安裝紀錄。'
         }
         [IO.File]::Move($record,$published,$true)
+        [IO.File]::Move($runtimeStage,$runtimeReceipt,$true)
         [IO.File]::Move($signal,$ready,$true)
-        # The verified replacement is now live. Retain no previous builds
-        # in the installation except when a process still owns the file.
         Write-Output "已安裝 $new · SHA256 $hash"
-        Move-OlderStudioBackups $new
+        Remove-RetiredStudio -Hash $before
     } finally {
         [IO.File]::Delete($record)
+        [IO.File]::Delete($runtimeStage)
         [IO.File]::Delete($signal)
         [IO.File]::Delete($artifact)
         [IO.Directory]::Delete($stage)

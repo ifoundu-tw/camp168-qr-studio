@@ -24,10 +24,21 @@
 <body>
 <header class="top">
   <div class="wrap top-inner">
-    <div class="brand"><img class="brand-mark" src="app-icon.ico" alt=""><span class="brand-copy"><span>美工必備小工具</span><span class="author">by yue</span><span class="version-links"><span class="app-version" id="appVersion" hidden></span><button id="openChanges" type="button" aria-haspopup="dialog" hidden>新功能!!</button></span></span></div>
+    <div class="brand"><img class="brand-mark" src="app-icon.ico" alt=""><span class="brand-copy"><span>美工必備小工具</span><span class="author">by yue</span><span class="version-links"><span class="app-version" id="appVersion" hidden></span><button id="openUpdate" type="button" aria-haspopup="dialog" aria-label="檢查更新" hidden><span>檢查</span>更新</button><button id="openChanges" type="button" aria-haspopup="dialog" hidden>新功能!!</button></span></span></div>
     <button class="scan-trigger" id="openScan" type="button">掃描圖檔</button>
   </div>
 </header>
+<dialog id="updateDialog" aria-labelledby="updateTitle">
+  <div class="section-heading"><h2 id="updateTitle">檢查更新</h2><form method="dialog"><button id="updateClose" type="submit" autofocus>關閉</button></form></div>
+  <div class="update-versions">
+    <span>目前版本 <strong id="updateCurrent"></strong></span>
+    <span hidden>最新版本 <strong id="updateLatest"></strong></span>
+  </div>
+  <p id="updateStatus" role="status"></p>
+  <p id="updateWarning" hidden>請先匯出抽獎名單或檔案，以免遺失尚未儲存的工作。</p>
+  <p id="updatePlugin" hidden>Chrome 插件尚未更新。請確認小工具所在資料夾可寫入，再到「留言抽獎」按「打開」重試。</p>
+  <button type="button" id="updateAction" hidden></button>
+</dialog>
 <dialog id="changeDialog" aria-labelledby="changeTitle">
   <div class="section-heading"><h2 id="changeTitle">版本更新日誌</h2><form method="dialog"><button type="submit" autofocus>關閉</button></form></div>
   <div id="changeHistory"></div>

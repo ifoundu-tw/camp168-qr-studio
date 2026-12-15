@@ -6,42 +6,40 @@
 <link rel="stylesheet" href="/draw.css">
 </head>
 <body>
-<main>
-<div class="intro"><div><h1>留言抽獎</h1><p>設定活動條件，抽出候選人並確認得獎名單。</p></div><div class="tabs" role="group" aria-label="活動平台"><button id="fb" aria-pressed="true">Facebook</button><button id="ig" aria-pressed="false">Instagram</button></div></div>
+<main data-chrome-state="checking" data-chrome-locked="true">
+<div class="intro"><div><h1>留言抽獎</h1><p id="draw-caption" hidden>設定活動條件，抽出候選人並確認得獎名單。</p></div><div class="tabs" role="group" aria-label="活動平台"><button id="fb" aria-pressed="true">Facebook</button><button id="ig" aria-pressed="false">Instagram</button></div></div>
 <div class="grid">
 <section class="card import-card">
-<div class="bar"><h2>匯入貼文留言</h2><button id="demo" type="button" class="mini">載入示範留言</button></div>
+<div class="bar" id="import-heading" hidden><h2>匯入貼文留言</h2><button id="demo" type="button" class="mini" hidden disabled>載入示範留言</button></div>
 <div class="methods" role="group" aria-label="匯入方式">
 <button id="method-free" type="button" aria-pressed="true" aria-controls="free-panel">免金鑰</button>
 <button id="method-key" type="button" aria-pressed="false" aria-controls="key-panel">金鑰</button>
 </div>
 <div id="free-panel" role="group" aria-labelledby="method-free">
 <div id="chrome-import">
-<h3>用 Chrome 自動讀取留言</h3>
-<p class="sub">在已登入 Facebook 的 Chrome 開啟活動貼文，點一次「留言抽獎」擴充功能。小工具會自動讀取、核對網址與筆數，接著匯入名單。</p>
 <p id="chrome-probe" class="sub" role="status" aria-live="polite">正在檢查 Chrome 擴充功能…</p>
 <div class="actions">
 <button id="chrome-start" class="primary" type="button" hidden>重新接收</button>
-<button id="chrome-stop" type="button" hidden>停止接收</button>
 </div>
 <p id="chrome-status" class="sub" role="status" aria-live="polite"></p>
-<details id="chrome-setup"><summary>首次設定 Chrome 擴充功能</summary>
-<p>若尚未安裝，請完成以下設定。已安裝但沒回應時，請確認 Chrome 已開啟，並在擴充功能管理頁檢查是否已啟用。</p>
+<details id="chrome-setup"><summary>安裝或更新 Chrome 擴充功能</summary>
+<p>插件會準備在主程式旁的「Chrome擴充功能」。換電腦時，開啟小工具後依下方步驟載入。</p>
 <div class="actions">
-<button id="chrome-setup-start" type="button" class="mini">複製路徑並開啟 Chrome 設定</button>
-<button id="chrome-setup-done" type="button" class="mini">收起說明</button>
+<button id="chrome-setup-start" type="button" class="mini">打開</button>
 </div>
 <ol>
+<li>按「打開」複製插件資料夾路徑，並開啟 <code>chrome://extensions/</code>。</li>
 <li>在 Chrome 的擴充功能頁開啟「開發人員模式」。</li>
-<li>按「載入未封裝項目」，在資料夾欄按 Ctrl+V，再按「選擇資料夾」。</li>
+<li>按「載入未封裝項目」。</li>
+<li>在資料夾欄按右鍵貼上路徑，再按「選擇資料夾」。</li>
 </ol>
 <p id="chrome-install-status" class="sub" role="status"></p>
-<button id="chrome-folder" type="button" class="mini">開啟擴充功能資料夾</button>
-<p>請只處理有權使用的資料。擴充功能會把核對完成的留言送到這台電腦。</p>
+<p>已裝過的電腦請按插件卡片上的「重新載入」，確認版本為 2026.12.15.6。</p>
+<p>僅處理授權的貼文。名單和頭像縮圖只傳給本機。</p>
 </details>
 </div>
 </div>
-<div id="key-panel" role="group" aria-labelledby="method-key" hidden>
+<div id="key-panel" role="group" aria-labelledby="method-key" hidden inert>
 <div class="actions"><button id="meta-connect" type="button">在瀏覽器開啟 Facebook 授權</button><button id="meta-cancel" type="button" hidden>解除本機連線</button></div>
 <p id="meta-login-status" role="status" class="sub">確認授權後，回到這裡選擇粉專和貼文。</p>
 <details id="meta-setup"><summary id="meta-setup-label">首次設定（應用程式金鑰）</summary>
@@ -74,12 +72,12 @@
 <button class="mini" id="save-report" type="button">匯出檢查報告（不含個資）</button>
 </details>
 </div>
-<p id="source" class="sub"></p><p id="notice" class="notice" role="status" aria-live="polite"></p>
+<p id="source" class="sub" hidden></p><p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
 </section>
-<section class="card"><h2>抽獎條件</h2>
+<section id="draw-conditions" class="card" hidden inert><h2>抽獎條件</h2>
 <label for="comment-mode">留言條件</label>
 <select id="comment-mode"><option value="exact">指定留言</option><option value="any" selected>有留言即可</option></select>
-<div id="phrase-rule"><label for="phrase">指定留言文字</label><input id="phrase" placeholder="輸入活動指定的留言文字"><p class="sub">忽略首尾空白，其餘須與指定文字相同。</p></div>
+<div id="phrase-rule"><label for="phrase">指定留言文字</label><input id="phrase" placeholder="輸入活動指定的留言文字"><p class="sub">包含指定文字即可，前後可有其他內容。</p></div>
 <div id="fb-entry-rule">
 <label for="entry-mode">抽獎機會</label>
 <select id="entry-mode" aria-describedby="entry-help"><option value="comment">每則留言一次</option><option value="account">每個帳號一次</option></select>
@@ -103,7 +101,7 @@
 <p id="name-help" class="name-note" role="status" hidden></p>
 <div class="actions"><button id="draw" class="primary" aria-describedby="draw-help" disabled>抽出候選人</button></div><p id="draw-help" class="sub" role="status"></p>
 </section>
-<section class="card review"><div class="bar"><h2 id="review-title">候選人與資格核對</h2><a id="post-link" target="_blank" rel="noopener noreferrer" hidden>開啟活動貼文</a></div>
+<section id="draw-review" class="card review" hidden inert><div class="bar"><h2 id="review-title">候選人與資格核對</h2><a id="post-link" target="_blank" rel="noopener noreferrer" hidden>開啟活動貼文</a></div>
 <p id="review-summary" role="status">抽獎後會顯示候選順序與核對狀態。</p>
 <button type="button" id="export-preview" hidden>匯出抽獎名單</button>
 <div id="candidate" class="candidate" hidden><span class="sub">目前待核對</span><strong id="candidate-name"></strong><p id="candidate-comment"></p>

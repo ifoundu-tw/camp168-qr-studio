@@ -66,6 +66,63 @@
       catch (error) { desktopRequests.delete(id); reject(error); }
     });
   }
+  if (desktop && globalThis.camp168AppVersion) {
+    const trigger = $('openUpdate'), dialog = $('updateDialog'), action = $('updateAction');
+    const next = new Map([
+      ['available',['download','下載更新']], ['verified',['install','套用更新']],
+      ['error',['check','重新檢查']], ['active',['check','檢查更新']]
+    ]);
+    const progress = {
+      status:'正在讀取版本…', check:'正在檢查更新…',
+      download:'正在下載並驗證更新…', install:'正在套用更新…'
+    };
+    let running = false;
+    function showUpdate({state, current, latest, message, pluginPending}) {
+      dialog.dataset.state = state;
+      $('updateCurrent').textContent = 'v' + (current || globalThis.camp168AppVersion);
+      $('updateLatest').textContent = latest ? 'v' + latest : '';
+      $('updateLatest').parentElement.hidden = !latest;
+      $('updateStatus').textContent = message;
+      $('updateWarning').hidden = state !== 'verified';
+      $('updatePlugin').hidden = !pluginPending;
+      const [command,label] = next.get(state) || [];
+      action.dataset.command = command || '';
+      action.textContent = label || '';
+      action.hidden = !command;
+    }
+    async function requestUpdate(command) {
+      if (running || !command) return;
+      if (!globalThis.camp168UpdateBridge) {
+        showUpdate({state:'disabled',message:'本機開發模式使用熱更新。攜出到其他電腦後，可用一般模式檢查更新。'});
+        return;
+      }
+      running = true;
+      $('updateClose').disabled = command === 'install';
+      try {
+        // A check is manual. Downloading and applying each require a
+        // separate click, and only the native host can mark a file verified.
+        showUpdate({state:'busy',message:progress[command]});
+        let result = await desktopRequest('studioUpdate',{command});
+        if (command === 'status' && ['idle','current'].includes(result.state)) {
+          showUpdate({state:'checking',message:progress.check});
+          result = await desktopRequest('studioUpdate',{command:'check'});
+        }
+        showUpdate(result);
+      } catch {
+        showUpdate({state:'error',message:'無法完成更新。請重新檢查。'});
+      } finally {
+        running = false;
+        $('updateClose').disabled = false;
+      }
+    }
+    trigger.hidden = false;
+    trigger.addEventListener('click', () => {
+      dialog.showModal();
+      requestUpdate('status');
+    });
+    action.addEventListener('click', () => requestUpdate(action.dataset.command));
+    dialog.addEventListener('cancel',event => { if ($('updateClose').disabled) event.preventDefault(); });
+  }
   CampMomo.init(desktop,desktopRequest);
 
   const singleFields = {
@@ -728,10 +785,5 @@
   syncSettings();
   refreshTemplates();
   refreshItems();
-  globalThis.CampStudioHot?.guard('codes', () =>
-    !busy && !desktopRequests.size && !inputBlocked && !$('fileList').childElementCount &&
-    $('stage').dataset.verification !== 'pending' && !settings.logo &&
-    (!barcodeImport || (barcodeImport.rows.length === 1 && barcodeImport.rows[0] === barcodeImport.input)) &&
-    JSON.stringify(settings) === JSON.stringify(core.presetAt(0)) &&
-    JSON.stringify(barcodeStyle) === JSON.stringify(barcodeDefaults));
+  globalThis.CampStudioHot?.mounted('codes');
 })();

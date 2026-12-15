@@ -64,7 +64,7 @@
 
     const entries = new Map();
     let active = false, chosen = null;
-    globalThis.CampStudioHot?.guard('momo', () => !active && !entries.size && !chosen);
+    globalThis.CampStudioHot?.mounted('momo');
     const status = (id,text) => { $(id).textContent = text; $(id).hidden = !text; };
 
     function paint() {

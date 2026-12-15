@@ -5,6 +5,31 @@ import {randomUUID} from 'node:crypto';
 const loginStates = new Set(['idle','waiting','connecting','ready','no-accounts','error']);
 const countFields = ['imported','excluded','participants','withAuthor','withName','withId','withLink','sameAccount'];
 
+// Developer diagnostics: only the most recent connection state and a
+// validated version. Never serialize a roster, a header, an ID or a URL.
+let previousChrome='', chromeTime=0;
+export async function recordChromeStatus(data) {
+  try {
+    const root=process.env.LOCALAPPDATA;
+    if (!root || !isAbsolute(root) || /^[\\/]{2}/.test(root)) return;
+    const state=['idle','waiting','ready','avatars','expired'].includes(data.state) ? data.state : 'unknown';
+    const version=typeof data.extensionVersion==='string' &&
+      /^(?:legacy|\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,5})$/.test(data.extensionVersion) ? data.extensionVersion : '';
+    const key=state+'|'+version;
+    const now=Date.now();
+    if (previousChrome===key && now-chromeTime<30000) return;
+    const folder=join(root,'Camp168QrStudio','DrawDiagnostics');
+    await mkdir(folder,{recursive:true});
+    const temp=join(folder,randomUUID()+'.tmp');
+    try {
+      await writeFile(temp,JSON.stringify({updatedAt:new Date(now).toISOString(),state,version}),{flag:'wx',mode:0o600});
+      await rename(temp,join(folder,'extension.json'));
+      previousChrome=key;
+      chromeTime=now;
+    } finally { await unlink(temp).catch(()=>{}); }
+  } catch { /* Diagnostics must never interrupt delivery. */ }
+}
+
 function loginSummary({status,configured,assets}) {
   const list = Array.isArray(assets) ? assets : [];
   const fb = list.filter(item => item?.platform === 'fb').length;

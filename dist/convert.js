@@ -75,7 +75,7 @@
     }
     const entries = new Map(), folders = new Map();
     let busy = false, shared = false, stopping = false;
-    globalThis.CampStudioHot?.guard('convert', () => !busy && !entries.size && !shared);
+    globalThis.CampStudioHot?.mounted('convert');
     function controls() {
       for (const id of ['convertPick','convertFormat','convertFolder','convertReset','convertFiles']) $(id).disabled = busy;
       $('convertClear').disabled = $('convertStart').disabled = busy || !entries.size;

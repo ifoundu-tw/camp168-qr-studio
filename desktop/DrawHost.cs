@@ -94,7 +94,8 @@ internal sealed partial class StudioForm
                     // User explicitly asked to copy this path and open the manager.
                     try { System.Windows.Forms.Clipboard.SetText(folder); copied=true; }
                     catch (System.Runtime.InteropServices.ExternalException) { }
-                    opened=OpenChromeManager();
+                    var setup=Task.Run(()=>ChromeSetup.Open(Program.AppData));
+                    opened=await Task.WhenAny(setup,Task.Delay(13000))==setup && await setup;
                 }
                 if (path == "/chrome/folder" || !copied) {
                     using (Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true })) { }
@@ -117,26 +118,11 @@ internal sealed partial class StudioForm
                     "{\"error\":\"無法啟動本機抽獎服務，請重試或重新開啟小工具。\"}")),503,"Unavailable",
                     "Content-Type: application/json; charset=utf-8\r\n" + common);
         }
-        finally { hold.Complete(); }
-    }
-
-    private static bool OpenChromeManager()
-    {
-        foreach (var root in new[]{Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86,
-                                  Environment.SpecialFolder.LocalApplicationData}) {
-            try {
-                string home=Environment.GetFolderPath(root);
-                if (String.IsNullOrEmpty(home)) continue;
-                string file=Path.Combine(home,"Google","Chrome","Application","chrome.exe");
-                if (!File.Exists(file) || (File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0 ||
-                    FileVersionInfo.GetVersionInfo(file).ProductName!="Google Chrome") continue;
-                using (Process.Start(new ProcessStartInfo(file,"chrome://extensions/") {UseShellExecute=false})) { }
-                return true;
-            } catch (System.ComponentModel.Win32Exception) { }
-              catch (IOException) { }
-              catch (UnauthorizedAccessException) { }
+        finally {
+            try { hold.Complete(); }
+            catch (InvalidOperationException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
         }
-        return false;
     }
 
     private static bool IsDrawPath(string path)
@@ -161,7 +147,7 @@ internal sealed class DrawConnection : IDisposable
     private StreamWriter requests;
     private bool closed;
 
-    private static string Hash(Stream input)
+    internal static string Hash(Stream input)
     {
         using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","");
     }
@@ -177,20 +163,15 @@ internal sealed class DrawConnection : IDisposable
 
     internal static string ExtensionFolder()
     {
-        // Keep the browser package separate from the Node process and its modules.
-        string last = null;
-        foreach (var name in new[]{"manifest.json","reader.js","popup.html","popup.css","popup.js","background.js"})
-            last = PrepareAsset(name,false,true);
-        return Path.GetDirectoryName(last);
+        return ChromeExtension.Prepare();
     }
 
-    private static string PrepareAsset(string name, bool compressed, bool extension=false)
+    private static string PrepareAsset(string name, bool compressed)
     {
         string digest;
         using (var reader = new StreamReader(Program.OpenResource("draw.hash." + name)))
             digest = reader.ReadToEnd().Trim();
         var folder = Path.Combine(Program.AppData,"Draw",compressed ? digest : DrawBuild.Bundle);
-        if (extension) folder = Path.Combine(folder,"Chrome");
         Directory.CreateDirectory(folder);
         var target = Path.Combine(folder,name);
         if (!File.Exists(target))
@@ -243,7 +224,17 @@ internal sealed class DrawConnection : IDisposable
 
     internal bool RefreshDevelopmentHost(string expected)
     {
-        if (!StudioHotReload.Enabled || !gate.Wait(0)) return false;
+        if (!StudioHotReload.Enabled || expected!=StudioHotReload.BackendStamp()) return false;
+        if (!gate.Wait(0)) {
+            // End only our own helper. The interrupted request releases the gate
+            // on EOF and cleans up its streams before we replace the process.
+            lock (sync) {
+                if (closed) return false;
+                try { if (process!=null && !process.HasExited) process.Kill(); }
+                catch (InvalidOperationException) { }
+            }
+            if (!gate.Wait(2000)) return false;
+        }
         try {
             if (closed || expected!=StudioHotReload.BackendStamp()) return false;
             Stop();

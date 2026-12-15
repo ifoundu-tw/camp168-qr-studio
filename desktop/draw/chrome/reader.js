@@ -54,42 +54,130 @@
     return null;
   }
 
+  // Inspect the raw authority before URL parsing can normalize credentials,
+  // an explicit :443, escaped labels, or Unicode dots into a different URL.
+  const photoSource = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+fbcdn\.net)\/(?:[\w.~-]+\/)*[\w.~-]+\.(?:jpe?g|png|webp)(?:\?[^#]*)?$/i;
+  function photoUrl(raw) {
+    if (!raw || raw.length > 4096 || /[^\x21-\x7e]|[\\#]|\/\.{1,2}\//.test(raw)) return;
+    const match = photoSource.exec(raw);
+    if (!match || match[1].length > 253) return;
+    try {
+      const url = new URL(raw);
+      if (url.hostname === match[1].toLowerCase() && !url.port && !url.username && !url.password)
+        return url.href;
+    } catch { /* A missing photo never invalidates an otherwise verified comment. */ }
+  }
+  function pictureSource(image) {
+    if (image.localName === 'img') {
+      if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(image.alt)) return;
+      const src = image.getAttribute('src');
+      // For ordinary src, check the original spelling. With srcset the
+      // selected currentSrc can legitimately differ from the placeholder.
+      return photoUrl(image.currentSrc && image.currentSrc !== image.src ? image.currentSrc : src);
+    }
+    const href = image.getAttribute('href');
+    const legacy = image.getAttributeNS('http://www.w3.org/1999/xlink','href') || image.getAttribute('xlink:href');
+    if (href && legacy && href !== legacy) return;
+    return photoUrl(href ?? legacy);
+  }
+  function authorPhoto(row, author, stamp) {
+    let found;
+    for (const anchor of row.querySelectorAll('a[href]')) {
+      if (anchor === author.anchor) break;
+      if (anchor.closest('[role="article"]') !== row || compact(anchor.textContent) ||
+          anchor.closest(hidden + ',button,[role="button"],[role="menu"],[data-comment-text],[data-ad-preview="message"],[contenteditable="true"]')) continue;
+      const link = facebook(anchor.getAttribute('href'));
+      if (!link || person(link)?.key !== author.profile.key || link.searchParams.has('reply_comment_id') ||
+          link.searchParams.getAll('id').length > 1) continue;
+      if (link.searchParams.has('comment_id')) {
+        const key = commentKey(link);
+        const postId = author.post || stamp.post || (number.test(stamp.source.key) && stamp.source.key);
+        if (key?.id !== stamp.id || (key.post && postId && key.post !== postId)) continue;
+      }
+      const pictures = anchor.querySelectorAll('img,svg image');
+      if (pictures.length !== 1) continue;
+      const image = pictures[0];
+      if (image.closest('[hidden],[inert],[data-comment-text],[data-ad-preview="message"],[data-emoji],[data-tag]') ||
+          image.closest('a[href]') !== anchor) continue;
+      const inline = image.closest('[dir="auto"]');
+      if (inline && row.contains(inline) && !inline.contains(author.anchor)) continue;
+      const url = pictureSource(image);
+      if (!url) continue;
+      if (found && found !== url) return;
+      found = url;
+    }
+    return found;
+  }
+
   // Never use innerHTML, read form values, or load image URLs. Only preserve
   // rendered text, line breaks, tagged names, and inline emoji alternatives.
-  function message(row, author, stamp, authorKey) {
-    const tagged = new Set();
-    const content = Array.from(row.querySelectorAll('[data-ad-preview="message"],[data-comment-text],[dir="auto"]'))
-      .filter(el => el.closest(rowSelector) === row && !el.contains(author) && !el.contains(stamp) && !author.contains(el) && !stamp.contains(el) &&
-        !el.closest(hidden + ',button,[role="button"],[role="menu"]') &&
-        (author.compareDocumentPosition(el) & 4));
+  function message(row, author, stamp) {
+    const ignored = hidden + ',button,[role="button"],[role="menu"],[role="article"],[role="toolbar"],footer,form,svg,input,textarea,select,[contenteditable="true"],[data-link-preview],[data-ad-preview="attachment"]';
+    const content = [...row.querySelectorAll('[data-ad-preview="message"],[data-comment-text],[dir="auto"]')]
+      .filter(el => el.closest(ignored) === row && !el.contains(author.anchor) && !el.contains(stamp.anchor) &&
+        !author.anchor.contains(el) && !stamp.anchor.contains(el) && (author.anchor.compareDocumentPosition(el) & 4));
+    // Prefer an explicit message body. Do not scan the entire article: its
+    // author, footer, replies and shared-link previews also contain profiles.
     const direct = content.find(el => el.matches('[data-comment-text],[data-ad-preview="message"]'));
-    // The time link may precede the message. Each line in the first message
-    // span is a DIV. Later sibling spans can belong to a shared-link preview.
-    const body = content.find(el => el.matches('span[dir="auto"]') && el.querySelector('div[dir="auto"]')) || direct;
-    const lines = body && content.filter(el => el.matches('div[dir="auto"]') && body.contains(el) &&
-      !body.contains(el.parentElement.closest('div[dir="auto"]')));
-    const roots = lines?.length ? lines : [body || content.find(el => !el.closest('a'))].filter(Boolean);
+    const body = direct || content.find(el => !el.closest('a') && !el.matches('h1,h2,h3,[role="heading"]'));
+    if (!body) return {text:'',tagCount:0};
+
+    const normalize = text => compact(text).normalize('NFKC').toLowerCase();
+    const aliases = new Set([normalize(author.name),author.profile.key]);
+    const tagged = new Set();
+    let text = '', plain = '';
+    function append(value, prose=true) {
+      text += value;
+      plain += prose ? value : ' ';
+    }
     function read(el) {
-      if (el.nodeType === 3) return el.data;
-      if (el.nodeType !== 1) return '';
+      if (el.nodeType === 3) return append(el.data);
+      if (el.nodeType !== 1) return;
       if (el.tagName === 'IMG') {
         const alt = el.getAttribute('alt') || '';
-        return alt.length <= 40 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(alt) ? alt : '';
+        if (alt.length <= 40 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(alt)) append(alt,false);
+        return;
       }
-      if (el.matches(hidden + ',button,[role="button"],svg,input,textarea,select')) return '';
+      if (el.matches(ignored + ',h1,h2,h3,[role="heading"]')) return;
       if (el.tagName === 'A' && el.hasAttribute('href')) {
         const url = facebook(el.getAttribute('href'));
-        const personLink = person(url);
+        const profile = person(url);
         const label = compact(el.textContent);
-        if (personLink && personLink.key !== authorKey && label &&
-            !url.searchParams.has('comment_id') && !/^(?:https?:|www\.|(?:m\.)?facebook\.com\/)/i.test(label)) {
-          tagged.add(personLink.key);
-        }
+        const name = label.replace(/^(?:[@＠]\s*)+/u,'');
+        // Facebook displays a real tag as a linked name, usually without @.
+        // Keep duplicate occurrences visible but count the account only once.
+        if (profile && profile.key !== author.profile.key && name && /[\p{L}\p{N}]/u.test(name) &&
+            !url.searchParams.has('reply_comment_id') && url.searchParams.getAll('id').length <= 1 &&
+            (!url.searchParams.has('comment_id') || commentKey(url)?.id === stamp.id) &&
+            !/^(?:https?:|www\.|(?:m\.)?facebook\.com\/)/i.test(name)) {
+          tagged.add(profile.key);
+          aliases.add(profile.key);
+          aliases.add(normalize(name));
+          text = text.replace(/[@＠]+[\u200b\u200e\u200f\ufeff]*$/u,'');
+          append('@'+name,false);
+        } else append(label,false);
+        return;
       }
-      if (el.tagName === 'BR') return '\n';
-      return Array.from(el.childNodes,read).join('');
+      if (el.tagName === 'BR') return append('\n');
+      // Read the whole message, including inline tags before or after a
+      // block. Keep line boundaries without consuming sibling previews.
+      let line = false;
+      for (const child of el.childNodes) {
+        if (child.nodeType === 1 && child.matches('div[dir="auto"]') && !child.matches(ignored)) {
+          if (line) append('\n');
+          line = true;
+        }
+        read(child);
+      }
     }
-    return {text:roots.map(read).join('\n').trim(), tagCount:tagged.size};
+    read(body);
+    // Match plain @handles separately. Never parse the rendered names back
+    // into accounts (different profiles can have the same visible name).
+    const prose = normalize(plain).replace(/(?:https?:\/\/|www\.|(?:m\.)?facebook\.com\/)\S+/gu,' ');
+    for (const hit of prose.matchAll(/(?:^|[^\p{L}\p{N}_.@\/])@([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)/gu)) {
+      if (!aliases.has(hit[1])) tagged.add('@'+hit[1]);
+    }
+    return {text:text.trim(),tagCount:tagged.size};
   }
 
   function readRow(row) {
@@ -196,12 +284,14 @@
       const name = author.name;
       const profileUrl = author.profile.url;
       const commentUrl = source.url + '?comment_id=' + id;
-      const {text,tagCount} = message(row,author.anchor,stamp.anchor,author.profile.key);
+      const {text,tagCount} = message(row,author,stamp);
       const byPage = pageKeys.has(author.profile.key);
       const prior = rows.get(id);
       if (prior && (prior.profileUrl !== profileUrl || prior.name !== name || (prior.tagCount || 0) !== tagCount || prior.text !== text))
         throw new Error('同一則留言出現不同的作者或內容。請重新載入貼文再試。');
-      rows.set(id,{id,name,profileUrl,commentUrl,text,byPage,...(tagCount ? {tagCount} : {})});
+      const avatarUrl = !byPage && (authorPhoto(row,author,stamp) || prior?.avatarUrl);
+      rows.set(id,{id,name,profileUrl,commentUrl,text,byPage,...(tagCount || /[@＠]/u.test(text) ? {tagCount} : {}),
+        ...(avatarUrl ? {avatarUrl} : {})});
     }
     const comments = [...rows.values()];
     const ownerName = comments.find(c=>c.byPage)?.name;
@@ -353,6 +443,8 @@
         if (prior && (prior.name!==row.name || prior.profileUrl!==row.profileUrl ||
             prior.byPage!==row.byPage || prior.tagCount!==row.tagCount || prior.text!==row.text))
           throw new Error('同一則留言的姓名或內容已變更。已停止傳送，請重新確認貼文。');
+        // Facebook can unmount a lazy photo while its comment stays mounted.
+        if (!row.avatarUrl && prior?.avatarUrl) row.avatarUrl = prior.avatarUrl;
         rows.set(row.id,row);
       }
       if (previousCount!==rows.size) {

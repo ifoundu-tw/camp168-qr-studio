@@ -38,10 +38,13 @@ body{display:flex;flex-direction:column}
 .pane-switcher [data-pane-target=preview]{display:none}
 dialog{max-height:calc(100dvh - 24px);overflow:auto}
 #target:empty{display:none}
-@media (min-width:700px) and (max-height:639px){
+@media (min-width:700px) and (max-height:760px){
   .pane-switcher{display:grid;grid-template-columns:1fr 1fr;gap:5px;width:calc((100% - 12px)*.56);margin-bottom:6px}
   .app-shell[data-pane=design] .source{display:none}
   .app-shell:not([data-pane=design]) .design{display:none}
+}
+@media (min-width:700px) and (max-height:660px){
+  .preview .dest,.preview .export{margin-top:5px}
 }
 @media (max-height:639px){
   .hero p{display:none}
@@ -147,7 +150,20 @@ dialog{max-height:calc(100dvh - 24px);overflow:auto}
 .tool-switcher{display:none;flex:none}
 .version-links{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
 img.brand-mark{object-fit:contain;background:#fff;flex:none}
-#openChanges{min-height:0;padding:2px 6px;font-size:.75rem;line-height:1.4;color:#e1ebff;background:#08142a;border-color:#829cce;white-space:nowrap}
+#openChanges,#openUpdate{min-height:0;padding:2px 6px;font-size:.75rem;line-height:1.4;color:#e1ebff;background:#08142a;border-color:#829cce;white-space:nowrap}
+#openUpdate:hover{background:#123479}
+#openUpdate:focus-visible{outline-color:white}
+@media(max-width:455px){
+  .version-links{gap:3px}
+  #openUpdate span{display:none}
+  #openUpdate,#openChanges{padding:1px 3px}
+}
+@media(max-width:365px){img.brand-mark{display:none}}
+.update-versions{display:flex;flex-wrap:wrap;gap:4px 16px;background:var(--pale);color:var(--brand);border-radius:8px;font-size:.85rem;padding:10px}
+#updateDialog p{margin-top:12px;font-size:.92rem;line-height:1.6}
+#updateWarning,#updatePlugin,#updateDialog[data-state=error] #updateStatus{color:#933900}
+#updateAction{display:block;margin:16px 0 0 auto;background:var(--brand);border-color:var(--brand);color:white}
+#updateAction:hover{background:#123479}
 #openChanges.fresh{color:#08142a;background:#ffdf70;border-color:#ffdf70}
 #changeDialog{width:min(490px,calc(100% - 24px))}
 #changeDialog .section-heading{position:sticky;top:-1px;background:white;z-index:1}
@@ -197,3 +213,5 @@ img.brand-mark{object-fit:contain;background:#fff;flex:none}
   .rename-card-actions{grid-column:1/-1;margin-top:1px}
   #renameFolderName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
+#studioHR{display:inline-flex;align-items:center;gap:6px;border:1px solid #7be5b0;border-radius:12px;background:#093e38;padding:2px 8px}
+#studioHR::before{content:"";width:7px;height:7px;border-radius:50%;background:#65f4a4}

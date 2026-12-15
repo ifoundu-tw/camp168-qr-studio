@@ -7,7 +7,6 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 
@@ -15,15 +14,16 @@ using Microsoft.Web.WebView2.Core;
 // exact installed executable in the current user's private application data.
 internal static class StudioHotReload
 {
-    internal static readonly string Executable = Assembly.GetExecutingAssembly().Location;
+    // Do not allow beforefieldinit to evaluate the pinned path until the
+    // module factory has supplied this process's host assembly and profile.
+    static StudioHotReload() { }
+    internal static readonly string Executable = Program.Host.Location;
     internal static readonly string Source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"開發原始碼","camp168-qr-studio");
     internal static readonly string Modules = Path.Combine(Source,"desktop","draw");
     private static readonly string Dist = Path.Combine(Source,"dist");
-    private static readonly string Ready = Path.Combine(Source,".openai","studio-ready.sha256");
+    private static readonly string Ready = Path.Combine(Source,".openai","studio-installed.sha256");
     private static readonly string Settings = Path.Combine(Program.AppData,"HotReload");
-    private static readonly string[] Files = Assembly.GetExecutingAssembly().GetManifestResourceNames()
-        .Where(s => s.StartsWith("ui/",StringComparison.Ordinal) && !s.EndsWith(".txt",StringComparison.Ordinal))
-        .Select(s => s.Substring(3)).ToArray();
+    private static readonly string[] Files = DrawBuild.UiFiles;
     private static readonly string[] Backend = {"host.mjs","meta-login.mjs","bridge.mjs","worker.mjs","diagnostics.mjs","receiver.mjs"};
     internal static readonly bool Enabled = IsEnabled();
     internal static readonly string[] Tabs = {"codes","images","rename","draw"};
@@ -75,7 +75,7 @@ internal static class StudioHotReload
     internal static Stream Open(string path)
     {
         if (!Enabled || !path.StartsWith("/",StringComparison.Ordinal) || !Files.Contains(path.Substring(1)))
-            return Program.OpenResource("ui"+path);
+            return Embedded(path);
         string name = path.Substring(1);
         try {
             if (!Present(Dist,name)) throw new IOException();
@@ -84,8 +84,18 @@ internal static class StudioHotReload
             string html=Encoding.UTF8.GetString(bytes);
             string tag="<script src=\"/studio-hot.js\" data-script=\""+ScriptStamp()+"\" data-css=\""+CssStamp()+"\"></script>";
             return Text(html.Replace("<head>","<head>"+tag));
-        } catch (IOException) { return Program.OpenResource("ui"+path); }
-        catch (UnauthorizedAccessException) { return Program.OpenResource("ui"+path); }
+        } catch (IOException) { return Embedded(path); }
+        catch (UnauthorizedAccessException) { return Embedded(path); }
+    }
+
+    // Portable pages use the same surface handshake. Omitting both developer
+    // stamps keeps source polling and the HR badge out of the portable UI.
+    private static Stream Embedded(string path)
+    {
+        var resource = Program.OpenResource("ui"+path);
+        if (path != "/index.html" || resource == null) return resource;
+        using (var reader = new StreamReader(resource, Encoding.UTF8))
+            return Text(reader.ReadToEnd().Replace("<head>", "<head><script src=\"/studio-hot.js\"></script>"));
     }
 
     private static string Pending()
@@ -93,9 +103,10 @@ internal static class StudioHotReload
         if (!Enabled || !File.Exists(Ready) || new FileInfo(Ready).Length > 100) return "";
         string value=File.ReadAllText(Ready).Trim();
         if (!Regex.IsMatch(value,@"\A[A-F0-9]{64}\z")) return "";
-        var info=FileVersionInfo.GetVersionInfo(Executable);
-        var version=new Version(info.FileMajorPart,info.FileMinorPart,info.FileBuildPart,info.FilePrivatePart);
-        return info.ProductName==Program.UpdateProductName && version>Program.CurrentVersion ? value : "";
+        // The native version resource may still refer to the running process's
+        // original image. The shell verifies the receipt and module separately.
+        var version=AssemblyName.GetAssemblyName(Executable).Version;
+        return version>Program.CurrentVersion ? value : "";
     }
 
     // A local developer can pin the SDK, PowerShell and Node installation.
@@ -165,10 +176,10 @@ internal static class StudioHotReload
     internal static Stream Revision(string activeScript,string activeCss,bool ready)
     {
         string script=ScriptStamp(), css=CssStamp(), native=Pending();
-        if (native.Length==0 && ready) {
+        if (ready && Program.Active) {
             try { CheckBuild(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-        Status(script,css,activeScript==script && activeCss==css && native.Length==0,ready);
+        if (Program.Active) Status(script,css,activeScript==script && activeCss==css && native.Length==0,ready);
         return Text("{\"script\":\""+script+"\",\"css\":\""+css+"\",\"native\":\""+native+"\"}");
     }
 
@@ -179,53 +190,14 @@ internal static class StudioHotReload
         return "";
     }
 
-    private const string EventPrefix = @"Local\Camp168HotReload-";
-    internal static void Acknowledge()
-    {
-        string flag=Args.FirstOrDefault(s => s.StartsWith("--hot-ack=",StringComparison.Ordinal));
-        Guid id;
-        if (!Enabled || flag==null || !Guid.TryParseExact(flag.Substring(10),"N",out id)) return;
-        try { using (var ready=EventWaitHandle.OpenExisting(EventPrefix+id.ToString("N"))) ready.Set(); }
-        catch (WaitHandleCannotBeOpenedException) { }
-        catch (UnauthorizedAccessException) { }
-    }
-
-    internal static bool SwitchVersion(string expected,string tab)
-    {
-        if (!Enabled || String.IsNullOrEmpty(expected) || !Tabs.Contains(tab) || expected!=Pending()) return false;
-        // Keep the verified file locked against replacement up to CreateProcess.
-        string key=Guid.NewGuid().ToString("N");
-        using (var ready=new EventWaitHandle(false,EventResetMode.ManualReset,EventPrefix+key)) {
-            Process next;
-            using (var file=File.OpenRead(Executable))
-            using (var sha=SHA256.Create()) {
-                if (BitConverter.ToString(sha.ComputeHash(file)).Replace("-","")!=expected) return false;
-                next=Process.Start(new ProcessStartInfo(Executable,"--hot-reload --"+tab+" --hot-ack="+key) {
-                    WorkingDirectory=Path.GetDirectoryName(Executable),UseShellExecute=false
-                });
-            }
-            if (next==null) return false;
-            using (next) return ready.WaitOne(12000) && !next.HasExited;
-        }
-    }
 }
 
 internal sealed partial class StudioForm
 {
-    private bool switchingStudio;
-    private string attemptedVersion;
-    private DateTime lastAttempt;
-    private bool NativeBusy()
-    {
-        return converting || conversionUpload!=null || renaming || renameStaged.Count>0 ||
-            momoCancellation!=null || splitCancellation!=null || !Enabled || UseWaitCursor;
-    }
-
     private async void HandleStudioHot(CoreWebView2Environment env,CoreWebView2WebResourceRequestedEventArgs args,string path)
     {
         var hold=args.GetDeferral();
         const string headers="Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff";
-        bool replaced=false;
         try {
             var request=args.Request;
             if (path=="/_studio-revision.json" && request.Method=="GET") {
@@ -237,32 +209,14 @@ internal sealed partial class StudioForm
                 args.Response=env.CreateWebResourceResponse(revision,200,"OK",headers);
                 return;
             }
-            if (path!="/_studio-activate" || request.Method!="POST" || !request.Headers.Contains("Origin") ||
-                request.Headers.GetHeader("Origin")!=Origin.TrimEnd('/') ||
-                !request.Headers.Contains("X-Studio-Update") || !request.Headers.Contains("X-Studio-Tab")) {
-                args.Response=env.CreateWebResourceResponse(StudioHotReload.Text("{\"ok\":false}"),403,"Forbidden",headers);
-                return;
-            }
-            string hash=request.Headers.GetHeader("X-Studio-Update");
-            string tab=request.Headers.GetHeader("X-Studio-Tab");
-            if (!switchingStudio && !NativeBusy() && StudioHotReload.Tabs.Contains(tab) &&
-                (hash!=attemptedVersion || (DateTime.UtcNow-lastAttempt).TotalSeconds>60)) {
-                switchingStudio=true;
-                attemptedVersion=hash;
-                lastAttempt=DateTime.UtcNow;
-                view.Enabled=false;
-                try { replaced=await Task.Run(()=>StudioHotReload.SwitchVersion(hash,tab)); }
-                finally {
-                    if (!replaced && !IsDisposed) view.Enabled=true;
-                    switchingStudio=false;
-                }
-            }
-            args.Response=env.CreateWebResourceResponse(StudioHotReload.Text(replaced ? "{\"ok\":true}" : "{\"ok\":false}"),
-                replaced ? 200 : 409,replaced ? "OK" : "Conflict",headers);
+            args.Response=env.CreateWebResourceResponse(StudioHotReload.Text("{}"),405,"Method Not Allowed",headers);
         } catch {
             if (!IsDisposed) args.Response=env.CreateWebResourceResponse(StudioHotReload.Text("{\"ok\":false}"),503,"Unavailable",headers);
         }
-        finally { hold.Complete(); }
-        if (replaced && !IsDisposed) Close();
+        finally {
+            try { hold.Complete(); }
+            catch (InvalidOperationException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+        }
     }
 }
