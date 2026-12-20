@@ -52,6 +52,16 @@ internal sealed class StudioShell : Form
         poll.Tick += async delegate { await CheckInstalled(); };
     }
 
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == Program.ReopenMessage) {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+        base.WndProc(ref message);
+    }
+
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);

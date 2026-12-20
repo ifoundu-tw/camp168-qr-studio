@@ -14,7 +14,7 @@
     prepareDrawReload,
     get ready() {
       return initialized && mounted.has('codes') &&
-        (!window.chrome?.webview || ['momo','split','convert','rename'].every(name => mounted.has(name)));
+        (!window.chrome?.webview || ['momo','split','convert','desktop','lst'].every(name => mounted.has(name)));
     }
   });
   let badge;
@@ -30,14 +30,14 @@
   const navKey = 'camp168-studio-dev-tabs';
   // Keep the seven-field key format used by existing development sessions.
   // Only these static view names and switcher options may cross WebViews.
-  const views = new Set(['','codesTool','imageTool','momoTool','splitTool','convertTool','renameTool']);
+  const views = new Set(['','codesTool','imageTool','momoTool','splitTool','convertTool','desktopTool','lstTool']);
   const options = {
-    category:['codes','images','rename','draw','private'],
+    category:['codes','images','draw','private','desktop','lst'],
     imageTool:['momoTool','splitTool','convertTool'],
     tab:['style','center','advanced'],
     mode:['batch','single','barcode'],
     paneTarget:['content','design','preview'],
-    toolPaneTarget:['input','output','preview','files','settings']
+    toolPaneTarget:['input','output','preview']
   };
   const switches = new Map();
   const selected = button => button.getAttribute('aria-pressed') === 'true';

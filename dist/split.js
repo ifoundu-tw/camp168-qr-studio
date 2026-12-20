@@ -2,10 +2,10 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const modeFields = {
-    horizontal:['水平份數',2],
-    vertical:['垂直份數',2],
+    horizontal:['欄數（左右）',2],
+    vertical:['列數（上下）',2],
     pixels:['每塊寬度（px）',500,'每塊高度（px）',500],
-    grid:['欄數',2,'列數',2]
+    grid:['欄數（左右）',2,'列數（上下）',2]
   };
 
   function init(desktop,request,addDrop) {
@@ -19,13 +19,14 @@
     const entries = new Map(), options = {};
     let active = false, shared = false, photo, previewRevision = 0, planRevision = 0;
     globalThis.CampStudioHot?.mounted('split');
-    const value = id => $(id).value;
+    const value = id => id === 'splitMode' ? $('splitMode').querySelector('input:checked').value : $(id).value;
     function configure() {
       const mode = value('splitMode');
       const fields = modeFields[mode];
       $('splitFirstLabel').textContent = fields[0];
       $('splitSecondField').hidden = fields.length < 4;
       $('splitSecondLabel').textContent = fields[2] || '';
+      status('splitModeHint',mode === 'pixels' ? '右側或底部不足指定尺寸時，會保留剩餘的小圖。' : '');
       const saved = options[mode];
       $('splitFirst').value = saved ? saved[0] : fields[1];
       $('splitSecond').value = saved ? saved[1] : fields[3] || 1;
@@ -187,6 +188,7 @@
       $('splitResults').append(li);
       $('splitResults').hidden = false;
     });
+    configure();
     paintFiles();
   }
   globalThis.CampSplit = {init};

@@ -149,6 +149,15 @@
       '" xml:space="preserve">'+xml(text)+'</text>\n';
   }
 
+  function captionText(labels,spec) {
+    const ordered = [...labels].sort((a,b)=>a.x-b.x);
+    if (!/^(?:ean|upc)/.test(spec.bcid)) return ordered.map(label=>label.text).join('');
+    const steps = ordered.slice(1).map((label,index)=>label.x-ordered[index].x)
+      .filter(step=>step>0).sort((a,b)=>a-b);
+    const usual = steps[Math.floor(steps.length/2)] || Infinity;
+    return ordered.map((label,index)=>(index && label.x-ordered[index-1].x>usual*1.4 ? ' ' : '')+label.text).join('');
+  }
+
   function svgWithCaption(spec,options,payload,style,outputWidth) {
     const drawing = bwipjs.drawingSVG();
     const original = {...drawing};
@@ -156,6 +165,7 @@
     let top = Infinity, bottom = -Infinity, left = Infinity, right = -Infinity, padTop, padBottom, padLeft;
     let nextMarker = 0x010000;
     const ink = options.textcolor.toLowerCase();
+    const enlarged = style.textSize > 24;
     const requestedText = style.textOverride?.trim().replaceAll('{內容}',payload);
     const localFamily = style.font?.startsWith('local:') ? fontFamily(style.font) : '';
 
@@ -201,10 +211,13 @@
     const [,viewWidth,viewHeight] = barcodeViewBox.exec(svg) || [];
     const numericWidth = Number(viewWidth);
     const symbolCenter = (left+right)/2+padLeft;
-    const lower = [...labels.values()].filter(label=>!label.font.rotate && label.y >= (top+bottom)/2);
+    let lower = [...labels.values()].filter(label=>!label.font.rotate && label.y >= (top+bottom)/2);
+    if (enlarged && !lower.length && ['ean2','ean5'].includes(spec.bcid))
+      lower = [...labels.values()].filter(label=>!label.font.rotate);
     const moduleDistance = (style.textDistance ?? 8)*numericWidth/outputWidth;
     const desiredTop = bottom+padTop+moduleDistance;
-    const synthetic = requestedText || (!lower.length && !['ean2','ean5'].includes(spec.id) ? payload : '');
+    const synthetic = requestedText || (enlarged && lower.length ? captionText(lower,spec) : '') ||
+      (!lower.length && !['ean2','ean5'].includes(spec.id) ? payload : '');
     let finalHeight = Number(viewHeight);
     let replacementText = '';
     if (Number.isFinite(desiredTop)) {
@@ -248,8 +261,12 @@
       }
       return '<g transform="translate(0 '+label.shift+')">'+originalPath+'</g>';
     });
-    return svg.replace(barcodeViewBox,'viewBox="0 0 '+viewWidth+' '+Math.ceil(finalHeight)+'"')
+    svg = svg.replace(barcodeViewBox,'viewBox="0 0 '+viewWidth+' '+Math.ceil(finalHeight)+'"')
       .replace('</svg>',()=>replacementText+'</svg>');
+    if (enlarged && options.backgroundcolor)
+      svg = svg.replace(/<svg\b[^>]*>/,opening=>opening+'\n'+
+        '<rect width="'+viewWidth+'" height="'+Math.ceil(finalHeight)+'" fill="#'+options.backgroundcolor+'"/>');
+    return svg;
   }
 
   function render(spec,payload,style,width) {
@@ -262,7 +279,9 @@
     if (spec.kind !== 'matrix') {
       options.includetext = style.text;
       if (!style.text) { delete options.includecheckintext; delete options.guardwhitespace; }
-      options.textsize = style.textSize;
+      // BWIPP accepts caption sizes below 25 pt. Larger labels are rebuilt
+      // from its checked human-readable text after the symbol is encoded.
+      options.textsize = style.textSize > 24 ? 10 : style.textSize;
       options.textgaps = style.textGap;
       if (spec.kind === 'linear') options.height = style.height;
     }
@@ -279,7 +298,7 @@
     const viewBox = barcodeViewBox.exec(svg);
     if (!viewBox || Number(viewBox[1]) <= 0) throw new UserError('無法取得條碼尺寸。');
     const height = Math.max(1,Math.ceil(width * Number(viewBox[2])/Number(viewBox[1])));
-    if (height > 16384) throw new UserError('輸出高度過大，請縮小影像寬度或條形高度。');
+    if (height > 16384) throw new UserError('輸出高度過大，請縮小影像寬度、文字大小或條形高度。');
     return svg.replace('<svg ','<svg width="'+width+'" height="'+height+'" preserveAspectRatio="xMinYMin meet" ');
   }
 

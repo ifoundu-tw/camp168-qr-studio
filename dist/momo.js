@@ -21,7 +21,7 @@
   }
 
   function init(desktop, request) {
-    const sections = {codes:$('codesTool'),images:$('imageTool'),rename:$('renameTool'),draw:$('drawTool'),private:$('privateTool')};
+    const sections = {codes:$('codesTool'),images:$('imageTool'),draw:$('drawTool'),private:$('privateTool'),desktop:$('desktopTool'),lst:$('lstTool')};
     const toggles = [...document.querySelectorAll('[data-category]')];
     const drawFrame = sections.draw?.querySelector('iframe');
     const privateFrame = sections.private?.querySelector('iframe');
@@ -64,6 +64,8 @@
     });
     if (globalThis.CampSplit) CampSplit.init(desktop,request,addDrop);
     if (globalThis.CampConvert) CampConvert.init(desktop,request,addDrop);
+    if (globalThis.CampDesktop) CampDesktop.init(desktop,request,addDrop);
+    if (globalThis.CampLst) CampLst.init(desktop,request);
     if (!desktop) {
       $('momoPick').disabled = true;
       $('momoFolder').disabled = true;
@@ -174,7 +176,6 @@
       $('momoResults').append(li);
     });
     paint();
-    if (globalThis.CampRename) CampRename.init(desktop,request,addDrop);
   }
 
   globalThis.CampMomo = {init};

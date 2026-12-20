@@ -26,9 +26,9 @@ internal static class StudioHotReload
     private static readonly string[] Files = DrawBuild.UiFiles;
     private static readonly string[] Backend = {"host.mjs","meta-login.mjs","bridge.mjs","worker.mjs","diagnostics.mjs","receiver.mjs","private-store.mjs","private-tasks.mjs","private-graph.mjs"};
     internal static readonly bool Enabled = IsEnabled();
-    internal static readonly string[] Tabs = {"codes","images","rename","draw","private"};
+    internal static readonly string[] Tabs = {"codes","images","draw","private","desktop","lst"};
     private static readonly string[] Args = Environment.GetCommandLineArgs();
-    private static readonly string[] TabFlags = {"--codes","--images","--rename","--draw","--private"};
+    private static readonly string[] TabFlags = {"--codes","--images","--draw","--private","--desktop","--lst"};
     private static readonly object sync = new object();
     private static string nativeStamp, observing, buildState="idle", lastStatus;
     private static DateTime updated;
@@ -118,7 +118,10 @@ internal static class StudioHotReload
         if (!File.Exists(config) || !File.Exists(Path.Combine(Settings,"studio.path")) ||
             !String.Equals(Executable,File.ReadAllText(Path.Combine(Settings,"studio.path")).Trim(),StringComparison.OrdinalIgnoreCase)) return;
         var folder=Path.Combine(Source,"desktop");
-        var files=Directory.GetFiles(folder,"*.cs").Select(s=>Path.GetFileName(s)).OrderBy(f=>f).Concat(new[]{"build.ps1"}).ToArray();
+        var files=Directory.GetFiles(folder,"*.cs",SearchOption.AllDirectories).Select(s=>s.Substring(folder.Length+1)).OrderBy(f=>f)
+            .Concat(Directory.GetFiles(Path.Combine(folder,"LstAssets")).Select(s=>s.Substring(folder.Length+1)).OrderBy(f=>f))
+            .Concat(Directory.GetFiles(Path.Combine(folder,"NativeCoreAssets")).Select(s=>s.Substring(folder.Length+1)).OrderBy(f=>f))
+            .Concat(new[]{"build.ps1","app.manifest","NativeCoreSource/build-host.ps1","NativeCoreSource/shell-smoke.manifest"}).ToArray();
         string stamp=Stamp(folder,files);
         lock(sync) {
             if (nativeStamp==null) nativeStamp=stamp;
@@ -139,7 +142,7 @@ internal static class StudioHotReload
                 using (var sha=SHA256.Create()) {
                     if (BitConverter.ToString(sha.ComputeHash(file)).Replace("-","")!=paths[2]) return;
                     string script=Path.Combine(folder,"publish-local.ps1");
-                    var info=new ProcessStartInfo(paths[0],"-NoProfile -NonInteractive -File \""+script+"\" -WebView2Package \""+sdk+"\"") {
+                    var info=new ProcessStartInfo(paths[0],"-NoProfile -NonInteractive -File \""+script+"\" -WebView2Package \""+sdk+"\" -NodePath \""+paths[1]+"\"") {
                         UseShellExecute=false,WorkingDirectory=folder,CreateNoWindow=true
                     };
                     info.EnvironmentVariables["PATH"]=Path.GetDirectoryName(paths[1])+";"+info.EnvironmentVariables["PATH"];

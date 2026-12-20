@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "abi": 4,
+  "hostVersion": "2.0.0.8",
+  "sourceSha256": "2d648980af69377cb4524adb905a64595c2bd23993a73609dca2b26824a46f90",
+  "files": [
+    {
+      "name": "YueDesktopCore.Host.exe",
+      "length": 246784,
+      "sha256": "b87ed3badc3f2a31a2712ee7f1126858a7d064078e27af0b57a6b236a8b4659d"
+    },
+    {
+      "name": "YueNativeDesktopCore.dll",
+      "length": 300032,
+      "sha256": "3ce60797991348265df6d7713139bb1df9b6745a0c09db939b4007c07564d089"
+    }
+  ]
+}

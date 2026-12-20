@@ -192,11 +192,13 @@
   }
 
   function badgeFontSizing(badge,s,count,outputWidth) {
-    if (!badge?.text || !outputWidth) return {max:0,actual:0};
+    if (!badge?.text || !outputWidth) return {max:0,actual:0,fit:0};
     const [textWidth,textHeight] = textMetrics(badge.text,s.font);
     const unitsToPixels = outputWidth / (count + 2*s.margin);
-    const max = Math.max(1,Math.floor(Math.min(badge.width*.76/textWidth,badge.height*.68/textHeight)*unitsToPixels));
-    return {max,actual:s.fontSize ? Math.min(s.fontSize,max) : Math.max(1,Math.floor(max*.83))};
+    // Only automatic sizing follows the badge. Manual sizes are output pixels.
+    const fit = Math.max(1,Math.floor(Math.min(badge.width*.76/textWidth,badge.height*.68/textHeight)*unitsToPixels));
+    const max = 700;
+    return {max,fit,actual:s.fontSize ? Math.min(s.fontSize,max) : Math.max(1,Math.floor(fit*.83))};
   }
 
   function fontSizing(item,s,qr,outputWidth) {

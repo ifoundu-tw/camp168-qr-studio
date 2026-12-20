@@ -373,14 +373,21 @@
     $('downloadAll').disabled = busy || !items.length || inputBlocked;
   }
 
-  function syncFontSize(max,actual) {
+  function syncFontSize({actual = 0,fit = 0} = {}) {
     const slider = document.querySelector('[data-setting="fontSize"]');
-    slider.disabled = !max;
-    slider.max = max || 1;
-    slider.value = settings.fontSize ? actual : 0;
+    slider.disabled = !actual;
+    slider.value = settings.fontSize;
     const label = !actual ? '—' : (settings.fontSize ? '' : '自動 · ')+actual+' px';
     slider.setAttribute('aria-valuetext',label);
     $('fontSizeValue').value = label;
+    let hint = '最左為自動，手動可調至 '+slider.max+' px。';
+    if (actual > fit) {
+      const width = Number(value('size'));
+      const wider = [...$('size').options].find(option=>fit*Number(option.value) >= actual*width);
+      hint = wider ? '文字可能超出白底，建議將影像寬度改為 '+wider.textContent+'。'
+        : '文字可能超出白底，請確認預覽及掃描結果。';
+    }
+    $('fontSizeHint').textContent = hint;
   }
 
   function showVerification(state, message = '', hint = '') {
@@ -406,7 +413,7 @@
     $('qrImage').hidden = true;
     $('empty').hidden = false;
     $('empty').textContent = mode === 'barcode' ? '輸入內容後顯示條碼' : '輸入內容後顯示 QR Code';
-    if (!item) { showVerification(''); syncFontSize(0,0); updateButtons(); return; }
+    if (!item) { showVerification(''); syncFontSize(); updateButtons(); return; }
 
     let svg, barcodeSpec;
     try {
@@ -420,12 +427,11 @@
           cacheEncoder = core.makeEncoder(item.target,settings);
           cacheKey = key;
         }
-        const {max,actual} = core.fontSizing(item,settings,cacheEncoder,size);
-        syncFontSize(max,actual);
+        syncFontSize(core.fontSizing(item,settings,cacheEncoder,size));
         svg = svgBlob(item,settings,size,cacheEncoder);
       }
     } catch (e) {
-      syncFontSize(0,0);
+      syncFontSize();
       $('empty').textContent = item.barcode ? '目前設定無法產生條碼' : '目前設定無法產生 QR Code';
       const fallback = item.barcode ? '請核對資料格式與條碼設定，再重新預覽。' : '請檢查內容與 QR Code 設定，再重新預覽。';
       showVerification('fail',$('empty').textContent,errorMessage(e,fallback));
@@ -453,7 +459,7 @@
         if (matches) showVerification('pass','已通過解碼',decoded ? '讀取結果：'+decoded.text : '');
         else showVerification('fail','掃描失敗',
           barcodeSpec ? '試著提高顏色對比、增加留白或選擇較大的圖檔尺寸。' :
-            '試著縮小白底、提高顏色對比，或在進階設定將容錯等級調為 H。');
+            '試著縮小中央文字或白底、加大影像寬度，或將容錯等級調為 H。');
       } catch {
         if (revision === editRevision) showVerification('fail','無法完成掃描檢查','請重新預覽或換一種匯出格式再試。');
       }
@@ -518,7 +524,7 @@
   async function fileFor(item,s,format,size) {
     const blob = await renderOutput(svgBlob(item,s,size),format);
     if (!item.barcode && !await verify(blob,item.target)) {
-      throw new UserError('圖檔未通過解碼。請提高顏色對比、縮小白底，或提高容錯等級。');
+      throw new UserError('圖檔未通過解碼。請縮小中央文字或白底、加大影像寬度，或提高容錯等級。');
     }
     return {name:item.name+'.'+format,blob};
   }
@@ -671,7 +677,7 @@
         if (typeof candidate === 'boolean') clean[key] = candidate;
       } else if (el.type === 'number' || el.type === 'range') {
         if (typeof candidate === 'number' && Number.isInteger(candidate) &&
-          candidate >= Number(el.min) && candidate <= (key === 'fontSize' ? 2048 : Number(el.max))) clean[key] = candidate;
+          candidate >= Number(el.min) && candidate <= Number(el.max)) clean[key] = candidate;
       } else if (typeof candidate === 'string') clean[key] = candidate.slice(0,el.maxLength);
     }
     if (typeof raw.logo === 'string' && raw.logo.length < 2000000 &&
@@ -696,8 +702,18 @@
     render();
   }
 
+  let largeQrWidth;
   document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click',() => {
     mode = button.dataset.mode;
+    const size = $('size');
+    if (mode === 'barcode' && size.selectedOptions[0]?.hasAttribute('data-qr-only')) {
+      largeQrWidth = size.value;
+      size.value = '2048';
+    } else if (mode !== 'barcode' && largeQrWidth) {
+      size.value = largeQrWidth;
+      largeQrWidth = undefined;
+    }
+    for (const option of size.querySelectorAll('[data-qr-only]')) option.hidden = mode === 'barcode';
     document.querySelectorAll('[data-mode]').forEach(option => option.setAttribute('aria-pressed',option===button));
     $('batchFields').hidden = mode !== 'batch';
     $('singleFields').hidden = mode !== 'single';

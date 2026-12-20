@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-16T01:20:00+08:00');
+  const publishedAt = Date.parse('2026-12-18T17:37:54+08:00');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '修正私訊對話接管提示，避免誤判授權與重複傳送。'
+    '修正桌面核心停止還原卡住，並保留自動排列切換前的分類成員，避免重新啟用時分類內容遺失。'
   ];
 
   const version = globalThis.camp168AppVersion;

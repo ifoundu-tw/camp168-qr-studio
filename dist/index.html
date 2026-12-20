@@ -8,6 +8,8 @@
 <title>美工必備小工具 by yue</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="image-demo.css">
+<link rel="stylesheet" href="desktop.css">
+<link rel="stylesheet" href="lst.css">
 <link rel="icon" href="app-icon.ico">
 <script src="vendor/qr.js" defer></script>
 <script src="vendor/bwip-js.js" defer></script>
@@ -16,8 +18,8 @@
 <script src="momo.js" defer></script>
 <script src="convert.js" defer></script>
 <script src="split.js" defer></script>
-<script src="image-demo.js" defer></script>
-<script src="rename.js" defer></script>
+<script src="desktop.js" defer></script>
+<script src="lst.js" defer></script>
 <script src="changes.js" defer></script>
 <script src="app.js" defer></script>
 </head>
@@ -48,50 +50,47 @@
   <div class="section-heading"><h2 id="changeTitle">版本更新日誌</h2><form method="dialog"><button type="submit" autofocus>關閉</button></form></div>
   <div id="changeHistory"></div>
 </dialog>
-<dialog id="imageDemo" aria-labelledby="imageDemoTitle">
-  <div class="section-heading"><h2 id="imageDemoTitle"></h2><form method="dialog"><button type="submit" autofocus>關閉</button></form></div>
-  <div id="imageDemoStage"></div>
-  <div class="image-demo-actions"><button type="button" id="imageDemoReplay"><span aria-hidden="true">▶</span> 再播一次</button></div>
-</dialog>
-<template id="momoDemoTemplate">
-  <div class="image-demo-momo" role="img" aria-label="橫式帳篷、直式露營燈與正方形椅子，等比例置中補白後，全部變成正方形。">
-    <div class="image-demo-row">
-      <span aria-hidden="true">原圖縮圖</span>
-      <div class="image-demo-thumbnails" aria-hidden="true">
-        <span class="image-demo-frame"><span class="image-demo-photo tent wide"></span></span>
-        <span class="image-demo-frame"><span class="image-demo-photo lantern tall"></span></span>
-        <span class="image-demo-frame"><span class="image-demo-photo chair"></span></span>
-      </div>
-    </div>
-    <div class="image-demo-row">
-      <span aria-hidden="true">輸出預覽</span>
-      <div class="image-demo-thumbnails image-demo-output" aria-hidden="true">
-        <span class="image-demo-frame"><span class="image-demo-photo tent wide"></span></span>
-        <span class="image-demo-frame"><span class="image-demo-photo lantern tall"></span></span>
-        <span class="image-demo-frame"><span class="image-demo-photo chair"></span></span>
-      </div>
-    </div>
-  </div>
-  <p class="image-demo-caption">等比例置中補白，輸出 1000 × 1000 JPG。</p>
-</template>
-<template id="splitDemoTemplate">
-  <div class="image-demo-split" role="img" aria-label="一張帳篷圖加上貼齊邊緣的水平和垂直切線，再分離成四張圖。">
-    <div class="image-demo-tile"><span class="image-demo-photo tent"></span></div>
-    <div class="image-demo-tile"><span class="image-demo-photo tent"></span></div>
-    <div class="image-demo-tile"><span class="image-demo-photo tent"></span></div>
-    <div class="image-demo-tile"><span class="image-demo-photo tent"></span></div>
-    <div class="image-demo-guides" aria-hidden="true"></div>
-  </div>
-  <p class="image-demo-caption">2 欄 × 2 列 → 4 張 JPG 或 PNG。</p>
-</template>
 <main class="wrap app-shell" data-pane="content">
   <nav class="category-switcher" aria-label="工具類型">
     <button type="button" data-category="codes" aria-pressed="true">條碼生成</button>
     <button type="button" data-category="images" aria-pressed="false">改圖轉檔</button>
-    <button type="button" data-category="rename" aria-pressed="false">重新命名</button>
     <button type="button" data-category="draw" aria-pressed="false">留言抽獎</button>
     <button type="button" data-category="private" aria-pressed="false">臉書已私</button>
+    <button type="button" data-category="desktop" aria-pressed="false">桌面分類</button>
+    <button type="button" data-category="lst" aria-pressed="false">雷神塔</button>
   </nav>
+  <section id="lstTool" class="tool-view" aria-label="雷神塔" hidden>
+    <div class="hero lst-heading"><div><h1>雷神塔</h1><p>授權、續約與設定，由美工工具統一管理。</p></div><button type="button" id="lstRefreshState">更新狀態</button></div>
+    <nav class="lst-switcher" aria-label="雷神塔頁面"><button type="button" data-lst-page="control" aria-pressed="true">控制</button><button type="button" data-lst-page="login" aria-pressed="false">自動登入</button><button type="button" data-lst-page="schedule" aria-pressed="false">續約排程</button><button type="button" data-lst-page="api" aria-pressed="false">對外 API</button><button type="button" data-lst-page="events" aria-pressed="false">日誌</button></nav>
+    <p id="lstStatus" class="lst-status" role="status" aria-live="polite">選擇雷神塔後讀取授權狀態。</p>
+    <div class="lst-page" data-lst-panel="control">
+      <div class="panel lst-card">
+        <dl class="lst-state-grid"><div><dt>本機服務</dt><dd id="lstService">尚未讀取</dd></div><div><dt>登入狀態</dt><dd id="lstSession">尚未讀取</dd></div><div><dt>續約狀態</dt><dd id="lstRenewal">尚未讀取</dd></div><div><dt>背景排程</dt><dd id="lstSchedule">尚未讀取</dd></div><div><dt>最近操作</dt><dd id="lstLastResult">尚無紀錄</dd></div><div><dt>功能版本</dt><dd id="lstVersion">尚未讀取</dd></div></dl>
+        <div class="lst-primary-actions"><button type="button" id="lstEnsure">立即開通</button><button type="button" id="lstRenew">立即續約</button></div>
+        <p class="lst-hint">時段外有需求仍可優先開通，使用已儲存的帳密與 TOTP 自動完成認證。</p>
+      </div>
+      <div class="panel lst-card lst-maintenance"><strong>熱更新</strong><div><button type="button" id="lstRefresh">更新畫面</button><button type="button" id="lstReload">更新功能模組</button></div><p class="lst-hint">套用本機已安裝的更新包，沿用目前登入與設定。</p></div>
+    </div>
+    <div class="lst-page" data-lst-panel="login" hidden>
+      <form id="lstLoginForm" class="panel lst-card" aria-label="自動登入設定" autocomplete="off">
+        <div class="lst-login-fields"><label for="lstAccount">帳號<input id="lstAccount" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><label for="lstPassword">密碼<input id="lstPassword" type="password" autocomplete="off" placeholder="留空沿用已儲存密碼"></label><label for="lstTotp">TOTP 金鑰<input id="lstTotp" type="password" autocomplete="off" spellcheck="false" placeholder="留空沿用已儲存金鑰"></label><label for="lstDevice">裝置 ID<input id="lstDevice" autocomplete="off" spellcheck="false" maxlength="32" pattern="[0-9A-Fa-f]{32}" placeholder="留空沿用原廠識別碼"></label></div>
+        <p class="lst-hint lst-device-row">目前裝置 <code id="lstActualDevice">尚未讀取</code></p><p id="lstLoginMessage" class="lst-hint" role="status">開啟此頁後讀取已儲存設定。</p><div class="lst-save-row"><button type="submit" id="lstSaveLogin">儲存</button><span class="lst-hint">登入及續約共用這組 TOTP，不需另填動態碼。</span></div>
+      </form>
+    </div>
+    <div class="lst-page" data-lst-panel="schedule" hidden>
+      <form id="lstScheduleForm" class="panel lst-card" aria-label="自動續約設定">
+        <label class="lst-checkbox"><input id="lstScheduleEnabled" type="checkbox">啟用自動續約</label><div class="lst-schedule-fields"><label for="lstScheduleMode">執行模式<select id="lstScheduleMode"><option value="daily">指定時段</option><option value="always">全天</option></select></label><label for="lstAdvance">隨機提前上限<input id="lstAdvance" type="number" min="1" max="60" step="1" value="60" required></label><label for="lstStart">開始時間<input id="lstStart" type="time" value="09:00" required></label><label for="lstEnd">結束時間<input id="lstEnd" type="time" value="19:00" required></label></div>
+        <fieldset id="lstWeekdays" class="lst-weekdays"><legend>執行星期</legend><label><input type="checkbox" data-lst-weekday="1">一</label><label><input type="checkbox" data-lst-weekday="2">二</label><label><input type="checkbox" data-lst-weekday="3">三</label><label><input type="checkbox" data-lst-weekday="4">四</label><label><input type="checkbox" data-lst-weekday="5">五</label><label><input type="checkbox" data-lst-weekday="6">六</label><label><input type="checkbox" data-lst-weekday="0">日</label></fieldset>
+        <p class="lst-hint">例如填 60，每次到期前 1～60 分鐘抽一次續約時間。跨午夜按開始日星期計算。</p><p id="lstScheduleMessage" class="lst-hint" role="status">開啟此頁後讀取已儲存排程。</p><div class="lst-save-row"><button type="submit" id="lstSaveSchedule">儲存續約設定</button><span class="lst-hint">本機需求可優先開通，不受排程時段限制。</span></div>
+      </form>
+    </div>
+    <div class="lst-page" data-lst-panel="api" hidden>
+      <div class="panel lst-card"><dl class="lst-api-grid"><div><dt>對外 API</dt><dd id="lstApiState">尚未讀取</dd></div><div><dt>本機位址</dt><dd><code id="lstApiAddress">尚未讀取</code></dd></div></dl><p class="lst-hint">其他本機程式輸入這裡產生的金鑰，即可要求開通或續約。</p><div class="lst-primary-actions"><button type="button" id="lstApiGenerate">產生金鑰</button><button type="button" id="lstApiCopy">複製金鑰</button><button type="button" id="lstApiRevoke">撤銷金鑰</button></div><div id="lstApiConfirm" class="lst-api-confirm" hidden><p>撤銷後，使用舊金鑰的程式會失去存取權。</p><div class="lst-primary-actions"><button type="button" id="lstApiConfirmRevoke">確認撤銷</button><button type="button" id="lstApiCancelRevoke">取消</button></div></div><p id="lstApiMessage" class="lst-hint" role="status">開啟此頁後讀取 API 狀態。</p></div>
+    </div>
+    <div class="lst-page" data-lst-panel="events" hidden>
+      <div class="panel lst-card"><div class="lst-row"><h2>最近啟動與退出</h2><div><button type="button" id="lstLoadEvents">重新讀取</button><button type="button" id="lstOpenLogs">開啟日誌資料夾</button></div></div><p class="lst-hint">記錄啟動、引擎退出、未正常結束及系統事件。沒有記錄的過往事件無法事後還原。</p><ol id="lstEvents" class="lst-events"></ol><p id="lstEventsEmpty" class="lst-hint">尚未讀取日誌。</p><div class="lst-pagination"><button type="button" id="lstEventsPrevious">上一頁</button><span id="lstEventsPage">0 / 0</span><button type="button" id="lstEventsNext">下一頁</button></div></div>
+    </div>
+  </section>
   <section id="drawTool" class="tool-view" aria-label="留言抽獎" hidden>
     <iframe title="Facebook 與 Instagram 留言抽獎" referrerpolicy="no-referrer"></iframe>
   </section>
@@ -159,7 +158,7 @@ ntg102</textarea>
             <label>白底寬度 <output id="widthValue">30%</output><input data-setting="width" type="range" min="10" max="65" step="1"></label>
             <label>數字顏色<input type="color" data-setting="textColor"></label>
             <label id="fontField">字體<select id="fontFamily" data-setting="font"><option value="sans">預設粗黑體</option><option value="serif">預設襯線</option><option value="mono">預設等寬</option><option value="narrow">預設窄體</option></select></label>
-            <label id="fontSizeField">字體大小 <output id="fontSizeValue"></output><input type="range" data-setting="fontSize" min="0" max="2048" step="1" aria-describedby="fontSizeHint"><span class="subtle" id="fontSizeHint">以匯出圖檔為準。拉到最左為自動，上限會隨白底調整。</span></label>
+            <label id="fontSizeField">字體大小 <output id="fontSizeValue"></output><input type="range" data-setting="fontSize" min="0" max="700" step="1" aria-describedby="fontSizeHint"><span class="subtle" id="fontSizeHint">最左為自動，手動可調至 700 px。</span></label>
             <label id="textField">中央自訂文字<input data-setting="text" type="text" maxlength="22" placeholder="例如 CAMP168"></label>
           </div>
           <label id="logoField">上傳 Logo<input id="logo" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
@@ -202,7 +201,7 @@ ntg102</textarea>
           <label class="check"><input type="checkbox" data-barcode-setting="text" checked>顯示條碼下方文字</label>
           <div class="settings-grid barcode-text-grid" id="barcodeTextSettings">
             <label>字型<select id="barcodeFont" data-barcode-setting="font"><option value="default">條碼預設字型</option></select></label>
-            <label>字體大小（pt）<input type="number" min="5" max="32" step="1" data-barcode-setting="textSize" value="10"></label>
+            <label>字體大小（pt）<input type="number" min="5" max="700" step="1" data-barcode-setting="textSize" value="10"></label>
             <label>文字間距<input type="number" min="0" max="20" step="1" data-barcode-setting="textGap" value="2"></label>
             <label>與條碼距離（px）<input type="number" min="0" max="200" step="1" data-barcode-setting="textDistance" value="8"></label>
             <label class="barcode-custom-text">自訂文字<input type="text" maxlength="120" data-barcode-setting="textOverride" placeholder="例如 商品 {內容}"><span class="subtle">留空顯示原本的條碼文字，{內容} 會代入每筆資料。</span></label>
@@ -220,7 +219,7 @@ ntg102</textarea>
       <div class="dest"><label for="previewItem">預覽項目</label><select id="previewItem"></select><p id="target"></p></div>
       </div>
       <div class="export">
-        <div class="settings-grid"><label>下載格式<select id="format"><option value="png">PNG 圖檔</option><option value="svg">SVG 向量</option></select></label><label>影像寬度<select id="size"><option value="512">512 px</option><option value="1024" selected>1024 px</option><option value="2048">2048 px</option></select></label></div>
+        <div class="settings-grid"><label>下載格式<select id="format"><option value="png">PNG 圖檔</option><option value="svg">SVG 向量</option></select></label><label>影像寬度<select id="size"><option value="512">512 px</option><option value="1024" selected>1024 px</option><option value="2048">2048 px</option><option value="4096" data-qr-only>4096 px</option><option value="6144" data-qr-only>6144 px</option></select></label></div>
         <div class="download-buttons"><button type="button" id="downloadOne">下載這張</button><button type="button" class="primary" id="downloadAll">匯出整批圖檔</button></div>
         <p class="message" id="exportStatus" role="status" hidden></p>
         <div id="fileList" class="file-list" hidden></div>
@@ -236,7 +235,7 @@ ntg102</textarea>
     </nav>
   <section id="momoTool" class="tool-view image-tool" data-tool-pane="input">
     <div class="hero">
-      <div class="image-demo-heading"><h1>MOMO 圖片批次</h1><button type="button" class="image-demo-trigger" data-image-demo="momo" aria-haspopup="dialog"><span aria-hidden="true">▶</span> 看示範</button></div>
+      <h1>MOMO 圖片批次</h1>
       <p>1000 × 1000 JPG · 等比例置中補白 · 低於 500,000 bytes</p>
     </div>
     <nav class="tool-switcher" aria-label="圖片工作區">
@@ -246,6 +245,23 @@ ntg102</textarea>
     <div class="momo-workspace">
       <section class="panel momo-input">
         <div class="section-heading"><h2>來源圖片</h2><button type="button" id="momoClear" class="plain">清除清單</button></div>
+        <figure class="momo-guide" aria-labelledby="momoGuideCaption">
+          <div class="momo-guide-diagram" role="img" aria-label="橫圖上下補白，直圖左右補白，方圖填滿；圖片等比例縮放並置中，輸出正方形白底 JPG。">
+            <div class="momo-guide-grid" aria-hidden="true">
+              <span></span><span>橫圖</span><span>直圖</span><span>方圖</span>
+              <strong>原圖</strong>
+              <span class="momo-guide-frame"><span class="image-demo-photo tent wide"></span></span>
+              <span class="momo-guide-frame"><span class="image-demo-photo lantern tall"></span></span>
+              <span class="momo-guide-frame"><span class="image-demo-photo chair"></span></span>
+              <span class="momo-guide-arrow">↓ 等比例縮放・置中補白 ↓</span>
+              <strong>輸出</strong>
+              <span class="momo-guide-frame momo-guide-output"><span class="image-demo-photo tent wide"></span></span>
+              <span class="momo-guide-frame momo-guide-output"><span class="image-demo-photo lantern tall"></span></span>
+              <span class="momo-guide-frame momo-guide-output"><span class="image-demo-photo chair"></span></span>
+            </div>
+          </div>
+          <figcaption id="momoGuideCaption">1000 × 1000 JPG<span>每張低於 500,000 bytes</span></figcaption>
+        </figure>
         <div class="momo-drop" id="momoDrop">
           <button type="button" id="momoPick">加入圖片</button>
           <p>也可以拖放 AI、PSD、JPG、PNG、BMP、TIFF</p>
@@ -272,7 +288,7 @@ ntg102</textarea>
     </div>
   </section>
   <section id="splitTool" class="tool-view split-tool" data-tool-pane="input" hidden>
-    <div class="hero image-demo-heading"><h1>圖片拆分</h1><button type="button" class="image-demo-trigger" data-image-demo="split" aria-haspopup="dialog"><span aria-hidden="true">▶</span> 看示範</button></div>
+    <div class="hero"><h1>圖片拆分</h1></div>
     <nav class="tool-switcher" aria-label="圖片拆分工作區">
       <button type="button" data-tool-pane-target="input" aria-pressed="true">來源與設定</button>
       <button type="button" data-tool-pane-target="preview" aria-pressed="false">預覽與結果</button>
@@ -283,9 +299,34 @@ ntg102</textarea>
         <div class="momo-drop" id="splitDrop"><button type="button" id="splitPick">加入圖片</button><p>可批次拖放 JPG、PNG、BMP、GIF、TIFF</p></div>
         <div class="split-source"><select id="splitFiles" aria-label="選擇要預覽的來源圖片" disabled><option>尚未加入圖片</option></select><button type="button" id="splitRemove" class="plain" disabled>移除</button></div>
         <p id="splitInputStatus" class="message" role="status" hidden></p>
-        <div class="split-fields">
-          <label>拆分方式<select id="splitMode"><option value="horizontal">水平均分（切欄）</option><option value="vertical">垂直均分（切列）</option><option value="pixels">像素拆分</option><option value="grid">等比均分（欄 × 列）</option></select></label>
-          <label><span id="splitFirstLabel">水平份數</span><input id="splitFirst" type="number" min="1" max="2147483647" step="1" value="2"></label>
+        <fieldset id="splitMode" class="split-modes">
+          <legend>拆分方式<span>點圖選擇</span></legend>
+          <div class="split-mode-grid">
+            <label class="split-mode-card">
+              <input type="radio" name="splitMode" value="horizontal" aria-labelledby="splitHorizontalTitle splitHorizontalHint" checked>
+              <svg viewBox="0 0 132 60" aria-hidden="true" focusable="false"><rect x="12" y="6" width="34" height="48" rx="4"/><rect x="49" y="6" width="34" height="48" rx="4"/><rect x="86" y="6" width="34" height="48" rx="4"/><text x="29" y="34">1</text><text x="66" y="34">2</text><text x="103" y="34">3</text></svg>
+              <strong id="splitHorizontalTitle">左右切</strong><span id="splitHorizontalHint">左右分成數欄</span>
+            </label>
+            <label class="split-mode-card">
+              <input type="radio" name="splitMode" value="vertical" aria-labelledby="splitVerticalTitle splitVerticalHint">
+              <svg viewBox="0 0 132 60" aria-hidden="true" focusable="false"><rect x="12" y="6" width="108" height="14" rx="3"/><rect x="12" y="23" width="108" height="14" rx="3"/><rect x="12" y="40" width="108" height="14" rx="3"/><text x="66" y="17">1</text><text x="66" y="34">2</text><text x="66" y="51">3</text></svg>
+              <strong id="splitVerticalTitle">上下切</strong><span id="splitVerticalHint">上下分成數列</span>
+            </label>
+            <label class="split-mode-card">
+              <input type="radio" name="splitMode" value="pixels" aria-labelledby="splitPixelsTitle splitPixelsHint">
+              <svg viewBox="0 0 132 60" aria-hidden="true" focusable="false"><rect x="12" y="6" width="41" height="29" rx="3"/><rect x="56" y="6" width="41" height="29" rx="3"/><rect class="split-mode-remainder" x="100" y="6" width="20" height="29" rx="3"/><rect class="split-mode-remainder" x="12" y="38" width="41" height="16" rx="3"/><rect class="split-mode-remainder" x="56" y="38" width="41" height="16" rx="3"/><rect class="split-mode-remainder" x="100" y="38" width="20" height="16" rx="3"/><text x="33" y="25">px</text><text x="77" y="25">px</text></svg>
+              <strong id="splitPixelsTitle">固定尺寸</strong><span id="splitPixelsHint">每張指定寬 × 高</span>
+            </label>
+            <label class="split-mode-card">
+              <input type="radio" name="splitMode" value="grid" aria-labelledby="splitGridTitle splitGridHint">
+              <svg viewBox="0 0 132 60" aria-hidden="true" focusable="false"><rect x="12" y="6" width="34" height="22" rx="3"/><rect x="49" y="6" width="34" height="22" rx="3"/><rect x="86" y="6" width="34" height="22" rx="3"/><rect x="12" y="31" width="34" height="23" rx="3"/><rect x="49" y="31" width="34" height="23" rx="3"/><rect x="86" y="31" width="34" height="23" rx="3"/><text x="29" y="21">1</text><text x="66" y="21">2</text><text x="103" y="21">3</text><text x="29" y="47">4</text><text x="66" y="47">5</text><text x="103" y="47">6</text></svg>
+              <strong id="splitGridTitle">欄列均分</strong><span id="splitGridHint">指定欄數 × 列數</span>
+            </label>
+          </div>
+        </fieldset>
+        <p id="splitModeHint" class="split-mode-hint" aria-live="polite" hidden></p>
+        <div class="split-fields split-settings">
+          <label><span id="splitFirstLabel">欄數（左右）</span><input id="splitFirst" type="number" min="1" max="2147483647" step="1" value="2"></label>
           <label id="splitSecondField" hidden><span id="splitSecondLabel">列數</span><input id="splitSecond" type="number" min="1" max="2147483647" step="1" value="2"></label>
           <label>輸出格式<select id="splitFormat"><option value="png">PNG（保留透明）</option><option value="jpg">JPG（白底）</option></select></label>
         </div>
@@ -341,34 +382,33 @@ ntg102</textarea>
     </div>
   </section>
   </section>
-  <section id="renameTool" class="tool-view rename-tool" data-tool-pane="files" hidden>
-    <div class="hero"><h1>批次重新命名</h1><p>拖曳檔案調整順序，即時預覽新檔名。</p></div>
-    <nav class="tool-switcher" aria-label="重新命名工作區">
-      <button type="button" data-tool-pane-target="files" aria-pressed="true">檔案順序</button>
-      <button type="button" data-tool-pane-target="settings" aria-pressed="false">命名設定</button>
-    </nav>
-    <section class="panel rename-settings">
-      <div class="rename-fields">
-        <label>自訂名稱<input id="renameStem" type="text" value="商品圖片" maxlength="120"></label>
-        <label>編號位數<select id="renameDigits"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
-        <label>檔名格式<select id="renamePattern"><option value="number_">編號_名稱</option><option value="name_">名稱_編號</option><option value="number-">編號-名稱</option><option value="name-">名稱-編號</option></select></label>
-        <label>輸出模式<select id="renameMode"><option value="copy">複製（保留原檔）</option><option value="move">移動（移除原檔）</option></select></label>
-        <label>輸出格式<select id="renameFormat"><option value="keep">保留原始格式</option><option value="jpg">全部轉 JPG</option><option value="png">全部轉 PNG</option></select></label>
+  <section id="desktopTool" class="tool-view" aria-label="桌面分類和便籤" hidden>
+    <div class="hero">
+      <div class="desktop-heading"><h1>桌面分類與便籤</h1><button type="button" id="desktopToggle" aria-pressed="false">啟用桌面分類</button></div>
+      <p>桌面空白處按住右鍵拖曳畫框，把圖示拖入或拖出；拖動檔案時可依插入線調整順序。未鎖定時，可拖曳標題移動分類框。</p>
+      <p id="desktopNativeStatus" role="status" aria-live="polite">準備讀取原生桌面核心狀態。</p>
+      <details class="desktop-legacy-actions"><summary>操作說明與目前支援範圍</summary><p>拖曳時按 Esc 可取消。隱藏桌面框或結束小工具時，會還原程式調整的圖示位置，保留你另外手動移動的位置。框重疊遮蔽、內容溢出捲動與混合 DPI 螢幕目前尚未支援。</p></details>
+      <div class="desktop-toolbar">
+        <button type="button" id="desktopAuto" class="primary">自動分類桌面</button>
+        <button type="button" id="desktopLock" aria-pressed="false" disabled>🔒 鎖定框架</button>
+        <button type="button" id="desktopRefresh" class="plain">重新整理</button>
       </div>
-    </section>
-    <div class="rename-toolbar"><button type="button" id="renamePick">加入檔案</button><button type="button" id="renameClear" class="plain">清除清單</button><strong id="renameCount">0 個</strong></div>
-    <div id="renameDrop" class="rename-drop">
-      <p id="renameEmpty">拖入圖片或其他檔案</p>
-      <ol id="renameCards" class="rename-cards" aria-label="重新命名順序"></ol>
+      <p id="desktopLockStatus" class="desktop-lock-hint" role="status">鎖定後，檔案仍可拖入、拖出及排序。</p>
+      <p class="desktop-auto-hint">按檔案類型分類尚未入框的桌面圖示，保留手動分類；每次按下處理一次。</p>
+      <details class="desktop-legacy-actions"><summary>便籤與舊檔案清單</summary><div class="desktop-toolbar">
+        <button type="button" id="desktopArrange">排列便籤與舊清單</button>
+      </div></details>
     </div>
-    <section class="panel rename-footer">
-      <div class="rename-destination">
-        <button type="button" id="renameFolder">選擇輸出資料夾</button>
-        <p id="renameFolderName">尚未選擇</p>
-      </div>
-      <div class="momo-actions"><button type="button" id="renameOpen" hidden>開啟資料夾</button><button type="button" class="primary" id="renameStart" disabled>一鍵輸出</button></div>
-      <p id="renameStatus" class="message" role="status">加入檔案後即可開始。</p>
-    </section>
+    <div class="desktop-create">
+      <label>分類或便籤名稱<input id="desktopName" type="text" maxlength="60" placeholder="例如 工作中、圖片素材、待辦事項"></label>
+      <button type="button" id="desktopCreate" class="primary">新增原生框</button>
+      <button type="button" id="desktopNote">新增便籤</button>
+    </div>
+    <p id="desktopStatus" class="message" role="status">新增分類框或便籤即可開始。</p>
+    <div class="desktop-content">
+      <p id="desktopEmpty" class="desktop-empty">尚未建立桌面分類或便籤。</p>
+      <div id="desktopGroups" class="desktop-grid" aria-label="桌面分類和便籤清單"></div>
+    </div>
   </section>
 </main>
 <dialog id="scanDialog">

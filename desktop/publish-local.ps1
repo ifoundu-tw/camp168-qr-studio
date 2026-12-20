@@ -1,6 +1,7 @@
 #requires -Version 7.2
 param(
     [Parameter(Mandatory,ParameterSetName='Publish')][string] $WebView2Package,
+    [Parameter(ParameterSetName='Publish')][string] $NodePath,
     [Parameter(ParameterSetName='Publish')][switch] $Watch,
     [Parameter(Mandatory,ParameterSetName='Retire')][ValidatePattern('^[A-F0-9]{64}$')][string] $RetireHash
 )
@@ -74,12 +75,30 @@ if ($RetireHash) {
     return
 }
 
+# Prepare the incremental helper before recording publication inputs.
+& (Join-Path $PSScriptRoot 'NativeCoreSource/build-host.ps1') | Out-Null
+
 $package = (Get-Item -LiteralPath $WebView2Package -ErrorAction Stop).FullName
-$buildNode = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$nodeCandidate=$NodePath
+if(-not $nodeCandidate){
+    $pin=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Camp168QrStudio\HotReload\build.paths'
+    if(Test-Path -LiteralPath $pin -PathType Leaf){
+        $pins=[IO.File]::ReadAllLines($pin)
+        if($pins.Length -eq 3 -and [IO.Path]::GetFileName($pins[1]) -ieq 'node.exe' -and [IO.File]::Exists($pins[1])){$nodeCandidate=$pins[1]}
+    }
+}
+if(-not $nodeCandidate){$nodeCandidate=(Get-Command node.exe -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source}
+$buildNode=(Get-Item -LiteralPath $nodeCandidate -ErrorAction Stop).FullName
+if([IO.Path]::GetFileName($buildNode) -ine 'node.exe' -or $buildNode.StartsWith('\\',[StringComparison]::Ordinal)){throw 'Unsupported Node build path.'}
 
 function Get-StudioInputs {
-    $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.cs' | Sort-Object Name) + (Get-Item -LiteralPath $build)
-    return ($files | ForEach-Object { $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join '|'
+    $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.cs' -Recurse | Sort-Object FullName) +
+        @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'LstAssets') -File | Sort-Object Name) +
+        @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'NativeCoreAssets') -File -Force | Sort-Object FullName) +
+        (Get-Item -LiteralPath $build),(Get-Item -LiteralPath (Join-Path $PSScriptRoot 'app.manifest')),
+        (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'NativeCoreSource/build-host.ps1')),
+        (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'NativeCoreSource/shell-smoke.manifest'))
+    return ($files | ForEach-Object { [IO.Path]::GetRelativePath($PSScriptRoot,$_.FullName) + ':' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join '|'
 }
 
 # Only native changes trigger the watcher. A publish request, however, must
@@ -120,7 +139,7 @@ function Assert-StudioResources([string]$Path) {
                 }
                 $name
             }
-            $required = @('studio.runtime.dll','studio.updater.exe','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css','draw.private.html','draw.private.js','draw.private.css',
+            $required = @('studio.runtime.dll','studio.updater.exe','lst.bundle.json','lst.engine.exe','lst.frontend-update.json','nativecore.bundle.json','nativecore.host.exe','nativecore.core.dll','ui/index.html','ui/app.js','ui/studio-hot.js','ui/app-icon.ico','draw.index.html','draw.app.js','draw.draw.css','draw.private.html','draw.private.js','draw.private.css',
                 'sdk.Microsoft.Web.WebView2.Core.dll','sdk.Microsoft.Web.WebView2.WinForms.dll','sdk.WebView2Loader.dll',
                 'sdk.LICENSE.txt','sdk.NOTICE.txt')
             foreach ($module in 'node.exe','host.mjs','worker.mjs','bridge.mjs','meta-login.mjs','diagnostics.mjs','receiver.mjs','private-store.mjs','private-tasks.mjs','private-graph.mjs','manifest.json','reader.js','ig-reader.js','popup.html','popup.css','popup.js','background.js') {
@@ -147,7 +166,7 @@ function Assert-StudioResources([string]$Path) {
             $reader = [IO.BinaryReader]::new($stream,[Text.Encoding]::UTF8,$true)
             try { $length = $reader.ReadInt32() } finally { $reader.Dispose() }
             $offset = $stream.Position
-            if ($length -le 0 -or $offset + $length -gt $end) { throw 'studio.runtime.dll 的長度無效。' }
+            if ($length -le 0 -or $length -gt 8*1024*1024 -or $offset + $length -gt $end) { throw 'studio.runtime.dll 的長度無效。' }
             $sha = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
             try {
                 $buffer = [byte[]]::new(65536)

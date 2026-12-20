@@ -33,8 +33,15 @@ internal static class Program
     internal static readonly Version CurrentVersion = Executable.GetName().Version;
     internal static string AppData = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Camp168QrStudio");
+    internal static bool BackgroundStart {get{return Environment.GetCommandLineArgs().Any(argument=>argument=="--lst-service" || argument=="--hidden");}}
 
 #if !STUDIO_MODULE
+    [DllImport("user32.dll",CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
+    internal static readonly int ReopenMessage = RegisterWindowMessage("Camp168QrStudio.Open");
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr LoadLibrary(string filename);
 
@@ -52,7 +59,11 @@ internal static class Program
             bool owned;
             try { owned = single.WaitOne(0); }
             catch (System.Threading.AbandonedMutexException) { owned = true; }
-            if (!owned) return;
+            if (!owned) {
+                if(!BackgroundStart)PostMessage(new IntPtr(0xffff),
+                    Environment.GetCommandLineArgs().Contains("--lst") ? StudioLstEntry.OpenMessage : ReopenMessage,IntPtr.Zero,IntPtr.Zero);
+                return;
+            }
             try
             {
                 if (!ExistingLegacyWindow()) StartStudio();
@@ -106,6 +117,15 @@ internal static class Program
         }
         catch (Exception error)
         {
+            if(BackgroundStart) {
+                try {
+                    Directory.CreateDirectory(Path.Combine(AppData,"HotReload"));
+                    File.WriteAllText(Path.Combine(AppData,"HotReload","background-start.json"),
+                        new JavaScriptSerializer().Serialize(new {schema=1,utc=DateTime.UtcNow.ToString("o"),
+                            errorType=error.GetType().FullName,hresult=error.HResult.ToString("X8")}));
+                }catch{}
+                return;
+            }
             MessageBox.Show("無法啟動程式。\n\n" + error.GetBaseException().Message,
                 DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -150,8 +170,21 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Run()
     {
-        using (var form = new StudioShell())
-            Application.Run(form);
+        using (var form = new StudioShell()) {
+            if(!BackgroundStart){Application.Run(form);return;}
+            // Initialize the same shell and WebView without ever showing a
+            // top-level window. Showing it later retains the original HWND.
+            using(var context=new ApplicationContext()) {
+                form.FormClosed+=delegate{context.ExitThread();};
+                IntPtr window=form.Handle;
+                form.BeginInvoke(new Action(async delegate{
+                    await form.Initialize();
+                    var active=form.GetType().GetField("active",BindingFlags.Instance|BindingFlags.NonPublic);
+                    if(!form.IsDisposed && active!=null && active.GetValue(form)==null)form.Close();
+                }));
+                Application.Run(context);
+            }
+        }
     }
 
     [DllImport("user32.dll")]
@@ -180,17 +213,44 @@ internal static class Program
 // successive builds without binding to a particular version of the tool code.
 internal static class StudioModule
 {
+    private static void FactoryTrace(string phase, bool? nodeHashMatch, Exception error = null)
+    {
+        try {
+            int pid;
+            using (var process=Process.GetCurrentProcess()) pid=process.Id;
+            string folder=Path.Combine(Program.AppData,"HotReload");
+            Directory.CreateDirectory(folder);
+            string path=Path.Combine(folder,"surface-"+pid+".json"), pending=path+".factory.tmp";
+            var cause=error==null ? null : error.GetBaseException();
+            var marker=new { schema=1, pid=pid, version=Program.CurrentVersion.ToString(), phase=phase,
+                updatedUtc=DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture), nodeHashMatch=nodeHashMatch,
+                errorType=cause==null ? null : cause.GetType().FullName,
+                hresult=cause==null ? null : cause.HResult.ToString("X8",CultureInfo.InvariantCulture) };
+            try {
+                File.WriteAllText(pending,new JavaScriptSerializer().Serialize(marker),new System.Text.UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(pending,path,null); else File.Move(pending,path);
+            } finally { if (File.Exists(pending)) File.Delete(pending); }
+        } catch { }
+    }
+
     internal static Form Create(Assembly host, string profile)
     {
         Program.Host = host;
         Program.AppData = profile;
         Program.Active = false;
-        using (var current = new StreamReader(Program.OpenResource("draw.hash.node.exe")))
-        using (var pinned = new StreamReader(host.GetManifestResourceStream("draw.hash.node.exe")))
-            if (current.ReadToEnd() != pinned.ReadToEnd())
-                throw new InvalidOperationException("Node 執行環境版本不同");
-        return new StudioForm { TopLevel=false, FormBorderStyle=FormBorderStyle.None,
-            MinimumSize=Size.Empty, Dock=DockStyle.Fill, ShowInTaskbar=false };
+        bool? nodeHashMatch=null;
+        FactoryTrace("factory.start",nodeHashMatch);
+        try {
+            using (var current = new StreamReader(Program.OpenResource("draw.hash.node.exe")))
+            using (var pinned = new StreamReader(host.GetManifestResourceStream("draw.hash.node.exe")))
+                nodeHashMatch=current.ReadToEnd()==pinned.ReadToEnd();
+            FactoryTrace("factory.node-checked",nodeHashMatch);
+            if (nodeHashMatch!=true) throw new InvalidOperationException("Node 執行環境版本不同");
+            var form=new StudioForm { TopLevel=false, FormBorderStyle=FormBorderStyle.None,
+                MinimumSize=Size.Empty, Dock=DockStyle.Fill, ShowInTaskbar=false };
+            FactoryTrace("factory.created",nodeHashMatch);
+            return form;
+        } catch (Exception error) { FactoryTrace("factory.error",nodeHashMatch,error); throw; }
     }
 }
 
@@ -210,7 +270,7 @@ internal sealed partial class StudioForm : Form
     private bool pluginChecked;
     private bool pluginReady;
     private Icon shellIcon;
-    private readonly TaskCompletionSource<bool> loaded = new TaskCompletionSource<bool>();
+    private TaskCompletionSource<bool> loaded = new TaskCompletionSource<bool>();
 
     public StudioForm()
     {
@@ -244,10 +304,76 @@ internal sealed partial class StudioForm : Form
     private Action disconnect;
     private string initScript;
     private string scriptId;
+    private int surfaceGeneration;
+    private ulong surfaceNavigationId;
+    private CoreWebView2WebErrorStatus? navigationFailure;
+    private WebView2 retainedFailedView;
+    private bool replacementViewOwned;
+    private readonly string surfaceId = Guid.NewGuid().ToString("N");
+    private readonly List<Dictionary<string, object>> surfaceEvents = new List<Dictionary<string, object>>();
     internal object ExistingView() { return view; }
+
+    // This marker contains structure and booleans only. Never pass page text,
+    // input values, URLs or exception messages into the hot reload diagnostic.
+    private void SurfaceTrace(string phase, Dictionary<string, object> flags = null, Exception error = null)
+    {
+        try {
+            var owner = TopLevel ? this : Parent as Form;
+            string utc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            var item = new Dictionary<string, object> {
+                {"utc",utc}, {"phase",phase}, {"surfaceId",surfaceId},
+                {"version",Program.CurrentVersion.ToString()},
+                {"serving",serving}, {"initialized",initialized}, {"disposed",IsDisposed},
+                {"topLevel",TopLevel}, {"viewPresent",view!=null},
+                {"viewDisposed",view!=null && view.IsDisposed},
+                {"ownerHwnd",owner!=null && !owner.IsDisposed && owner.IsHandleCreated ? owner.Handle.ToInt64().ToString(CultureInfo.InvariantCulture) : "0"},
+                {"viewHwnd",view!=null && !view.IsDisposed && view.IsHandleCreated ? view.Handle.ToInt64().ToString(CultureInfo.InvariantCulture) : "0"}
+            };
+            if (flags != null)
+                foreach (string key in new[] { "initial", "hasCore", "success", "ready", "versionMatch",
+                    "hasNavigation", "hasRestoreTabs", "hasPrepareDrawReload", "hasCampLst", "hasDesktop",
+                    "hasChrome", "hasRoot", "hasLstRoot", "hasDesktopRoot", "hasCodeRoot", "hasBridge" }) {
+                    object value;
+                    if (flags.TryGetValue(key,out value) && value is bool) item[key]=value;
+                }
+            object navigationError;
+            if (flags!=null && flags.TryGetValue("navigationError",out navigationError) && navigationError is string &&
+                Regex.IsMatch((string)navigationError,@"\A[a-zA-Z]+\z")) item["navigationError"]=navigationError;
+            if (error != null) {
+                var cause=error.GetBaseException();
+                item["errorType"]=cause.GetType().FullName;
+                item["hresult"]=cause.HResult.ToString("X8",CultureInfo.InvariantCulture);
+            }
+            surfaceEvents.Add(item);
+            if (surfaceEvents.Count>64) surfaceEvents.RemoveAt(0);
+            int pid;
+            using (var process=Process.GetCurrentProcess()) pid=process.Id;
+            string folder=Path.Combine(Program.AppData,"HotReload");
+            Directory.CreateDirectory(folder);
+            string path=Path.Combine(folder,"surface-"+pid+".json");
+            string pending=path+"."+surfaceId+".tmp";
+            var marker=new { schema=1, pid=pid, version=Program.CurrentVersion.ToString(),
+                surfaceId=surfaceId, updatedUtc=utc, phase=phase, events=surfaceEvents };
+            try {
+                string record=json.Serialize(marker);
+                File.WriteAllText(pending,record,new System.Text.UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(pending,path,null);
+                else File.Move(pending,path);
+                File.WriteAllText(Path.Combine(folder,"surface-"+pid+"-"+Program.CurrentVersion+".json"),record,new System.Text.UTF8Encoding(false));
+            } finally { if (File.Exists(pending)) File.Delete(pending); }
+        } catch { /* Diagnostics must never change the surface handover outcome. */ }
+    }
+
+    private static bool SurfaceFlag(Dictionary<string,object> flags, string key)
+    {
+        object value;
+        return flags!=null && flags.TryGetValue(key,out value) && value is bool && (bool)value;
+    }
 
     internal void PauseSurface()
     {
+        PauseLstService();
+        if (desktopOrganizer != null) desktopOrganizer.Suspend();
         serving=false;
         if (scriptId!=null) {
             view.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(scriptId);
@@ -257,10 +383,15 @@ internal sealed partial class StudioForm : Form
 
     internal async Task ResumeSurface()
     {
-        var web=view.CoreWebView2;
-        serving=true;
-        if (scriptId==null) scriptId=await web.AddScriptToExecuteOnDocumentCreatedAsync(initScript);
-        web.Navigate(Origin+"index.html");
+        SurfaceTrace("resume.start");
+        try {
+            var web=view.CoreWebView2;
+            serving=true;
+            if (desktopWasActive) {await ActivateLstService();DesktopManager.Activate();}
+            if (scriptId==null) scriptId=await web.AddScriptToExecuteOnDocumentCreatedAsync(initScript);
+            SurfaceTrace("resume.navigation");
+            web.Navigate(Origin+"index.html?surface="+surfaceId);
+        } catch (Exception error) { SurfaceTrace("resume.error",null,error); throw; }
     }
 
     internal async Task<bool> PreparePlugin()
@@ -272,12 +403,13 @@ internal sealed partial class StudioForm : Form
 
     internal async Task<bool> InitializeSurface(object existingView)
     {
+        SurfaceTrace("initialize.start",new Dictionary<string,object>{{"initial",existingView==null}});
         // Never stage files from an unconfirmed replacement module. The new
         // shell calls PreparePlugin after the replacement is active.
-        if (existingView == null) await PreparePlugin();
-        if (IsDisposed) return false;
         try
         {
+            if (existingView == null) await PreparePlugin();
+            if (IsDisposed) { SurfaceTrace("initialize.disposed"); return false; }
             // Keep a single controller, browser profile and WebView HWND. The
             // persistent outer window owns it independently of each C# module.
             bool initial=existingView==null;
@@ -285,8 +417,12 @@ internal sealed partial class StudioForm : Form
                 Controls.Remove(view);
                 view.Dispose();
                 view=(WebView2)existingView;
+                SurfaceTrace("initialize.adopt");
             } else {
-                if (!TopLevel) Parent.Controls.Add(view);
+                if (!TopLevel) {
+                    Parent.Controls.Add(view);
+                    if (replacementViewOwned) view.SendToBack();
+                }
                 CoreWebView2Environment environmentForView;
                 try {
                     environmentForView=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.AppData,"WebView"));
@@ -298,6 +434,7 @@ internal sealed partial class StudioForm : Form
                 if (IsDisposed) return false;
             }
             var web = view.CoreWebView2;
+            SurfaceTrace("initialize.core",new Dictionary<string,object>{{"hasCore",web!=null}});
             var environment=web.Environment;
             web.Settings.IsPasswordAutosaveEnabled = false;
             web.Settings.AreDevToolsEnabled = false;
@@ -309,6 +446,7 @@ internal sealed partial class StudioForm : Form
             EventHandler<CoreWebView2WebResourceRequestedEventArgs> request = delegate(object sender, CoreWebView2WebResourceRequestedEventArgs eventArgs)
             {
                 if (!serving) return;
+                try {
                 var url = new Uri(eventArgs.Request.Uri);
                 if (url.GetLeftPart(UriPartial.Authority) == DrawOrigin)
                 {
@@ -342,12 +480,18 @@ internal sealed partial class StudioForm : Form
                 eventArgs.Response = environment.CreateWebResourceResponse(stream, 200, "OK",
                     "Content-Type: " + mime + "\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store" +
                     (conversionSource ? "\r\nContent-Disposition: attachment" : ""));
+                if (path=="/index.html") SurfaceTrace("resource-index.served");
+                } catch (Exception error) {
+                    SurfaceTrace("resource.error",null,error);
+                    eventArgs.Response=environment.CreateWebResourceResponse(null,500,"Resource Error","");
+                }
             };
             EventHandler<CoreWebView2NavigationStartingEventArgs> starting = delegate(object sender, CoreWebView2NavigationStartingEventArgs eventArgs)
             {
                 if (!serving) return;
                 Uri uri;
                 eventArgs.Cancel = !Uri.TryCreate(eventArgs.Uri, UriKind.Absolute, out uri) || !IsAppUri(uri);
+                if (!eventArgs.Cancel) surfaceNavigationId=eventArgs.NavigationId;
             };
             EventHandler<CoreWebView2NewWindowRequestedEventArgs> newWindow = delegate(object sender, CoreWebView2NewWindowRequestedEventArgs eventArgs)
             {
@@ -361,18 +505,31 @@ internal sealed partial class StudioForm : Form
             };
             EventHandler<CoreWebView2NavigationCompletedEventArgs> completed = async delegate(object sender, CoreWebView2NavigationCompletedEventArgs eventArgs)
             {
-                if (IsDisposed || !serving) return;
+                if (IsDisposed || !serving || eventArgs.NavigationId!=surfaceNavigationId) return;
                 loading.Visible = false;
                 if (initialized) return;
-                if (!eventArgs.IsSuccess) { loaded.TrySetResult(false); return; }
+                if (!eventArgs.IsSuccess) {
+                    navigationFailure=eventArgs.WebErrorStatus;
+                    SurfaceTrace("navigation.completed",new Dictionary<string,object>{{"success",false},{"navigationError",eventArgs.WebErrorStatus.ToString()}});
+                    loaded.TrySetResult(false); return;
+                }
                 initialized = true;
                 try {
-                    var ok = await web.ExecuteScriptAsync("Boolean(globalThis.CampStudioHot?.ready && " +
-                        "globalThis.CampStudioHot?.navigation && globalThis.CampStudioHot?.restoreTabs && " +
-                        "globalThis.CampStudioHot?.prepareDrawReload && " +
-                        "globalThis.camp168AppVersion===" + json.Serialize(UpdateService.FormatVersion(Program.CurrentVersion)) + ")");
-                    loaded.TrySetResult(ok == "true");
-                } catch { loaded.TrySetResult(false); }
+                    string result=await web.ExecuteScriptAsync("({success:true," +
+                        "ready:Boolean(globalThis.CampStudioHot?.ready)," +
+                        "hasNavigation:Boolean(globalThis.CampStudioHot?.navigation)," +
+                        "hasRestoreTabs:Boolean(globalThis.CampStudioHot?.restoreTabs)," +
+                        "hasPrepareDrawReload:Boolean(globalThis.CampStudioHot?.prepareDrawReload)," +
+                        "versionMatch:Boolean(globalThis.camp168AppVersion===" + json.Serialize(UpdateService.FormatVersion(Program.CurrentVersion)) + ")," +
+                        "hasCampLst:Boolean(globalThis.CampLst),hasDesktop:Boolean(globalThis.CampDesktop)," +
+                        "hasChrome:Boolean(globalThis.chrome?.webview),hasRoot:Boolean(document.documentElement)," +
+                        "hasLstRoot:Boolean(document.getElementById('lstTool')),hasDesktopRoot:Boolean(document.getElementById('desktopTool'))," +
+                        "hasCodeRoot:Boolean(document.getElementById('codesTool')),hasBridge:Boolean(globalThis.camp168UpdateBridge)})");
+                    var flags=json.Deserialize<Dictionary<string,object>>(result);
+                    SurfaceTrace("navigation.completed",flags);
+                    loaded.TrySetResult(SurfaceFlag(flags,"ready") && SurfaceFlag(flags,"hasNavigation") &&
+                        SurfaceFlag(flags,"hasRestoreTabs") && SurfaceFlag(flags,"hasPrepareDrawReload") && SurfaceFlag(flags,"versionMatch"));
+                } catch (Exception error) { SurfaceTrace("navigation.error",null,error); loaded.TrySetResult(false); }
             };
             disconnect=delegate {
                 web.WebResourceRequested-=request;
@@ -390,13 +547,20 @@ internal sealed partial class StudioForm : Form
                 "if(location.origin==='https://camp168-qr.local'){globalThis.camp168SystemFonts=" +
                 json.Serialize(SystemFontsList()) + ";globalThis.camp168AppVersion=" +
                 json.Serialize(UpdateService.FormatVersion(Program.CurrentVersion)) + ";globalThis.camp168UpdateBridge=true;}";
-            if (!initial)
-                return await web.ExecuteScriptAsync("Boolean(globalThis.CampStudioHot?.ready)")=="true";
+            SurfaceTrace("initialize.wired");
+            // A hot handover only adopts this existing browser controller here.
+            // Its old page may be incomplete after newly installed resources no
+            // longer match the previous module's resource whitelist. Requiring
+            // that old page to be ready would prevent loading its replacement.
+            // LoadUpdatedPage separately validates the new page and its version
+            // through NavigationCompleted before the shell activates this module.
+            if (!initial) return true;
             await ResumeSurface();
             return await loaded.Task;
         }
         catch (Exception error)
         {
+            SurfaceTrace("initialize.error",null,error);
             if (!TopLevel) throw;
             if (IsDisposed) return false;
             MessageBox.Show("無法載入程式。\n\n" + error.GetBaseException().Message, Text,
@@ -421,13 +585,87 @@ internal sealed partial class StudioForm : Form
 
     internal async Task<bool> LoadUpdatedPage()
     {
-        await ResumeSurface();
-        return await loaded.Task;
+        SurfaceTrace("load-updated.start");
+        try {
+            await ResumeSurface();
+            bool okay=await loaded.Task;
+            if (!okay && navigationFailure==CoreWebView2WebErrorStatus.ConnectionAborted) {
+                // Recover a controller that can no longer consume its local page.
+                // The outer window, process and browser profile remain in place.
+                SurfaceTrace("controller-recovery.start");
+                serving=false;
+                surfaceGeneration++;
+                if (scriptId!=null) view.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(scriptId);
+                if (disconnect!=null) {disconnect();disconnect=null;}
+                retainedFailedView=view;
+                view=new WebView2 {Dock=DockStyle.Fill};
+                replacementViewOwned=true;
+                scriptId=null;
+                surfaceNavigationId=0;
+                navigationFailure=null;
+                initialized=false;
+                loaded=new TaskCompletionSource<bool>();
+                okay=await InitializeSurface(null);
+                SurfaceTrace("controller-recovery.complete",new Dictionary<string,object>{{"success",okay}});
+            }
+            SurfaceTrace("load-updated.complete",new Dictionary<string,object>{{"success",okay}});
+            return okay;
+        } catch (Exception error) { SurfaceTrace("load-updated.error",null,error); throw; }
+    }
+
+    // Refresh only the visible Tool document in the retained WebView. The
+    // embedded LST runtime, its native engine and authentication stay running.
+    private async Task RefreshToolFrontend()
+    {
+        if(IsDisposed || !serving || !Program.Active || view.CoreWebView2==null)return;
+        var currentView=view;var web=currentView.CoreWebView2;
+        var completed=new TaskCompletionSource<bool>();
+        EventHandler<CoreWebView2NavigationStartingEventArgs> starting=null;
+        EventHandler<CoreWebView2NavigationCompletedEventArgs> finished=null;
+        ulong navigationId=0;int document=surfaceGeneration;
+        try {
+            SurfaceTrace("frontend-refresh.start");
+            string[] tabs=new string[0];
+            string lstPage=null;
+            try {
+                var selected=json.Deserialize<string[]>(await CaptureTabs());
+                if(selected!=null && selected.Length<=80 && selected.All(key=>key!=null && key.Length<=180 && Regex.IsMatch(key,@"\A[a-zA-Z0-9_/-]+\z")))tabs=selected;
+                string page=json.Deserialize<string>(await web.ExecuteScriptAsync("document.querySelector('#lstTool [data-lst-page][aria-pressed=\"true\"]')?.getAttribute('data-lst-page') ?? ''"));
+                if(new[]{"control","login","schedule","api","events"}.Contains(page))lstPage=page;
+            }catch { /* A damaged page can still be replaced by a fresh one. */ }
+            if(IsDisposed || !serving || !Program.Active || view!=currentView || web!=view.CoreWebView2 || document!=surfaceGeneration)return;
+            document=++surfaceGeneration;
+            starting=delegate(object sender,CoreWebView2NavigationStartingEventArgs args){navigationId=args.NavigationId;};
+            finished=async delegate(object sender,CoreWebView2NavigationCompletedEventArgs args) {
+                if(navigationId==0 || args.NavigationId!=navigationId)return;
+                if(IsDisposed || !serving || !Program.Active || view!=currentView || document!=surfaceGeneration || !args.IsSuccess){completed.TrySetResult(false);return;}
+                try {
+                    string ready=await web.ExecuteScriptAsync("Boolean(globalThis.CampStudioHot?.ready && globalThis.CampStudioHot?.restoreTabs && globalThis.camp168AppVersion==="+
+                        json.Serialize(UpdateService.FormatVersion(Program.CurrentVersion))+")");
+                    if(ready!="true" || IsDisposed || !serving || !Program.Active || document!=surfaceGeneration){completed.TrySetResult(false);return;}
+                    await web.ExecuteScriptAsync("globalThis.CampStudioHot.restoreTabs("+json.Serialize(tabs)+")");
+                    if(lstPage!=null && !IsDisposed && serving && Program.Active && document==surfaceGeneration)
+                        await web.ExecuteScriptAsync("document.querySelector('#lstTool [data-lst-page='+"+json.Serialize(lstPage)+"+']')?.click()");
+                    completed.TrySetResult(true);
+                }catch(Exception error){SurfaceTrace("frontend-refresh.error",null,error);completed.TrySetResult(false);}
+            };
+            web.NavigationStarting+=starting;web.NavigationCompleted+=finished;
+            web.Navigate(Origin+"index.html");
+            bool okay=await Task.WhenAny(completed.Task,Task.Delay(15000))==completed.Task && await completed.Task;
+            if(serving && Program.Active)SurfaceTrace("frontend-refresh.complete",new Dictionary<string,object>{{"success",okay}});
+        }catch(Exception error){SurfaceTrace("frontend-refresh.error",null,error);}
+        finally {
+            try{if(starting!=null)web.NavigationStarting-=starting;if(finished!=null)web.NavigationCompleted-=finished;}catch{}
+        }
     }
 
     internal async Task ActivateSurface(string navigation)
     {
+        await ActivateLstService();
         Program.Active = true;
+        desktopWasActive = true;
+        DesktopManager.Activate();
+        ReportTrayIntegration();
         StartPrivateTasks();
         // A live shell from before the update delegate was introduced can
         // reach the same safe point without closing the existing window.
@@ -446,7 +684,19 @@ internal sealed partial class StudioForm : Form
             }
             await view.CoreWebView2.ExecuteScriptAsync(script);
         } catch { /* Missing tabs leave the new view on its default tool. */ }
-        finally { UpdateShellIcon(); }
+        finally {
+            UpdateShellIcon();
+            if (retainedFailedView!=null) {
+                replacementViewOwned=false;
+                var retired=retainedFailedView;retainedFailedView=null;
+                BeginInvoke(new Action(delegate {
+                    try {
+                        if (retired.Parent!=null) retired.Parent.Controls.Remove(retired);
+                        retired.Dispose();
+                    } catch { }
+                }));
+            }
+        }
     }
 
     private void UpdateShellIcon()
@@ -465,8 +715,11 @@ internal sealed partial class StudioForm : Form
     {
         if (disposing && !IsDisposed) {
             Program.Active = false;
+            DisposeLstService();
             try { PauseSurface(); } catch { }
+            if (desktopOrganizer != null) { desktopOrganizer.Dispose(); desktopOrganizer = null; }
             if (disconnect!=null) { try { disconnect(); } catch { } disconnect=null; }
+            if (replacementViewOwned && view!=null) {view.Dispose();replacementViewOwned=false;}
             if (momoCancellation != null) momoCancellation.Cancel();
             if (splitCancellation != null) splitCancellation.Cancel();
             ClearConversionUpload();
@@ -534,10 +787,13 @@ internal sealed partial class StudioForm : Form
         Uri origin;
         if (!Uri.TryCreate(e.Source, UriKind.Absolute, out origin) || !IsAppUri(origin)) return;
         int id = 0;
+        int document=surfaceGeneration;
+        bool frontendReply=false;
         try
         {
             var message = json.Deserialize<Dictionary<string, object>>(e.TryGetWebMessageAsString());
             id = (int)message["id"];
+            if(Object.Equals(message["action"],"lstRefresh")){BeginLstFrontendReply();frontendReply=true;}
             object result;
             switch ((string)message["action"])
             {
@@ -556,11 +812,11 @@ internal sealed partial class StudioForm : Form
                     result = await HandleToolMessage(message,e);
                     break;
             }
-            Reply(new { id, value = result });
+            if(document==surfaceGeneration)Reply(new { id, value = result });
         }
         catch (Exception error)
         {
-            if (id != 0)
+            if (id != 0 && document==surfaceGeneration)
             {
                 var message = error is MomoError ? error.Message : error is UnauthorizedAccessException
                     ? "沒有寫入這個資料夾的權限，請改選其他位置。"
@@ -570,6 +826,7 @@ internal sealed partial class StudioForm : Form
                 Reply(new { id, error = message });
             }
         }
+        finally {if(frontendReply)EndLstFrontendReply();}
     }
 
     private bool SelectFolder()

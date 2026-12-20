@@ -15,24 +15,28 @@ internal sealed partial class StudioForm
 {
     private readonly Dictionary<string,string> toolPaths = new Dictionary<string,string>(StringComparer.Ordinal);
     private readonly Dictionary<string,string> toolIds = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string,byte[]> renameStaged = new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
-    private string momoFolder, renameFolder, splitFolder;
-    private string[] momoResultFolders = new string[0], renameResultFolders = new string[0], splitResultFolders = new string[0];
+    private string momoFolder, splitFolder;
+    private string[] momoResultFolders = new string[0], splitResultFolders = new string[0];
     private CancellationTokenSource momoCancellation, splitCancellation;
-    private bool renaming;
 
     private async Task<object> HandleToolMessage(Dictionary<string,object> message,CoreWebView2WebMessageReceivedEventArgs e)
     {
         string action = (string)message["action"];
+        if (action.StartsWith("lst",StringComparison.Ordinal))
+            return await HandleLstMessage(action,message);
+        if (action.StartsWith("desktop",StringComparison.Ordinal))
+            return HandleDesktopMessage(action,message,e);
         string tool = message.ContainsKey("tool") ? (string)message["tool"] : "";
+        if (new[] {"toolPick","toolDrop","toolFolder","toolOpen"}.Contains(action) &&
+            !new[] {"momo","split","convert"}.Contains(tool))
+            throw new MomoError("無法辨識這個圖片工具。");
         switch (action)
         {
             case "toolPick": return AddToolFiles(PickToolFiles(tool),tool);
             case "toolDrop": return AddToolFiles(e.AdditionalObjects.OfType<CoreWebView2File>().Select(f=>f.Path),tool);
             case "toolFolder": return ChooseToolFolder(tool);
             case "toolOpen":
-                var folders = tool == "momo" ? momoResultFolders : tool == "split" ? splitResultFolders :
-                    tool == "convert" ? convertResultFolders : renameResultFolders;
+                var folders = tool == "momo" ? momoResultFolders : tool == "split" ? splitResultFolders : convertResultFolders;
                 int index = message.ContainsKey("index") ? Convert.ToInt32(message["index"],CultureInfo.InvariantCulture) : 0;
                 if (index < 0 || index >= folders.Length || !Directory.Exists(folders[index]))
                     throw new MomoError("找不到這個輸出資料夾。");
@@ -60,18 +64,6 @@ internal sealed partial class StudioForm
             case "splitCancel":
                 if (splitCancellation != null) splitCancellation.Cancel();
                 return true;
-            case "renameClearStage":
-                if (!renaming) renameStaged.Clear();
-                return true;
-            case "renameStage":
-                if (renaming) throw new MomoError("上一個批次仍在執行。");
-                string path;
-                if (!toolPaths.TryGetValue((string)message["file"],out path) ||
-                    !Path.GetExtension(path).Equals(".webp",StringComparison.OrdinalIgnoreCase))
-                    throw new MomoError("找不到這張 WebP 圖片。");
-                renameStaged[path] = Convert.FromBase64String((string)message["data"]);
-                return true;
-            case "renameRun": return await RunRename(message);
             default: throw new MomoError("無法辨識此操作。");
         }
     }
@@ -80,12 +72,11 @@ internal sealed partial class StudioForm
     {
 #if QA
         string fixture = Environment.GetEnvironmentVariable(tool == "momo" ? "CAMP168_QA_MOMO" :
-            tool == "split" ? "CAMP168_QA_SPLIT" : tool == "convert" ? "CAMP168_QA_CONVERT" : "CAMP168_QA_RENAME");
+            tool == "split" ? "CAMP168_QA_SPLIT" : "CAMP168_QA_CONVERT");
         if (!String.IsNullOrEmpty(fixture)) return fixture.Split('|');
 #endif
         using (var picker = new OpenFileDialog {
-            Title = tool == "momo" || tool == "convert" ? "選擇要轉換的圖片" :
-                tool == "split" ? "選擇要拆分的圖片" : "選擇要重新命名的檔案",
+            Title = tool == "split" ? "選擇要拆分的圖片" : "選擇要轉換的圖片",
             Multiselect = true, CheckFileExists = true,
             Filter = tool == "momo"
                 ? "支援的圖片|*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.ai;*.psd|所有檔案|*.*"
@@ -121,12 +112,11 @@ internal sealed partial class StudioForm
 
     private string ChooseToolFolder(string tool)
     {
-        string current = tool == "momo" ? momoFolder : tool == "split" ? splitFolder :
-            tool == "convert" ? convertFolder : renameFolder;
+        string current = tool == "momo" ? momoFolder : tool == "split" ? splitFolder : convertFolder;
         string chosen = null;
 #if QA
         chosen = Environment.GetEnvironmentVariable(tool == "momo" ? "CAMP168_QA_MOMO_EXPORT" :
-            tool == "split" ? "CAMP168_QA_SPLIT_EXPORT" : tool == "convert" ? "CAMP168_QA_CONVERT_EXPORT" : "CAMP168_QA_RENAME_EXPORT");
+            tool == "split" ? "CAMP168_QA_SPLIT_EXPORT" : "CAMP168_QA_CONVERT_EXPORT");
 #endif
         if (String.IsNullOrEmpty(chosen))
         {
@@ -140,8 +130,7 @@ internal sealed partial class StudioForm
         }
         if (tool == "momo") momoFolder = chosen;
         else if (tool == "split") splitFolder = chosen;
-        else if (tool == "convert") convertFolder = chosen;
-        else renameFolder = chosen;
+        else convertFolder = chosen;
         return chosen;
     }
 
@@ -160,7 +149,7 @@ internal sealed partial class StudioForm
 
     private async Task<object> RunMomo(Dictionary<string,object> message)
     {
-        if (momoCancellation != null || splitCancellation != null || renaming || converting) throw new MomoError("另一個批次仍在執行。");
+        if (momoCancellation != null || splitCancellation != null || converting) throw new MomoError("另一個批次仍在執行。");
         string[] files = MessageFiles(message);
         if (files.Any(path=>!MomoBatch.Supports(path))) throw new MomoError("清單含有不支援的格式。");
         string destination = Convert.ToBoolean(message["shared"],CultureInfo.InvariantCulture) ? momoFolder : null;
@@ -190,7 +179,7 @@ internal sealed partial class StudioForm
 
     private async Task<object> RunSplit(Dictionary<string,object> message)
     {
-        if (momoCancellation != null || splitCancellation != null || renaming || converting) throw new MomoError("另一個批次仍在執行。");
+        if (momoCancellation != null || splitCancellation != null || converting) throw new MomoError("另一個批次仍在執行。");
         string[] files = MessageFiles(message);
         string mode = (string)message["mode"];
         string format = message.ContainsKey("format") ? message["format"] as string : "png";
@@ -210,52 +199,6 @@ internal sealed partial class StudioForm
             }
             finally { splitCancellation = null; }
         }
-    }
-
-    private async Task<object> RunRename(Dictionary<string,object> message)
-    {
-        if (renaming || momoCancellation != null || splitCancellation != null || converting) throw new MomoError("另一個批次仍在執行。");
-        if (!Directory.Exists(renameFolder)) throw new MomoError("請先選擇可用的輸出資料夾。");
-        var options = new RenameBatch.Options {
-            Name = message["name"] as string,
-            Digits = Convert.ToInt32(message["digits"],CultureInfo.InvariantCulture),
-            Pattern = (string)message["pattern"],
-            Format = (string)message["format"],
-            Move = Convert.ToBoolean(message["move"],CultureInfo.InvariantCulture)
-        };
-        if (options.Digits < 1 || options.Digits > 4 || (options.Name ?? "").Length > 120 ||
-            !new[] {"number_","number-","name_","name-"}.Contains(options.Pattern) ||
-            !new[] {"keep","jpg","png"}.Contains(options.Format)) throw new MomoError("重新命名的設定無效。");
-        string[] files = MessageFiles(message);
-        var staged = new Dictionary<string,byte[]>(renameStaged,StringComparer.OrdinalIgnoreCase);
-        renameStaged.Clear();
-        if (options.Move && MessageBox.Show(this,
-            "移動模式會在新檔成功輸出後移除原檔。要繼續嗎？",
-            "確認移動",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            return new RenameBatch.Result { cancelled = true, moved = new string[0] };
-        string folder = renameFolder;
-        var progress = new Progress<RenameBatch.Row>(row=>ToolProgress("renameProgress",row));
-        renaming = true;
-        renameResultFolders = new string[0];
-        try
-        {
-            var result = await Task.Run(()=>RenameBatch.Run(files,folder,options,staged,progress));
-            var removedIds = new List<string>();
-            foreach (var source in result.moved)
-            {
-                string id;
-                if (toolIds.TryGetValue(source,out id))
-                {
-                    removedIds.Add(id);
-                    toolIds.Remove(source);
-                    toolPaths.Remove(id);
-                }
-            }
-            result.moved = removedIds.ToArray();
-            if (result.completed > 0) renameResultFolders = new[] {folder};
-            return result;
-        }
-        finally { renaming = false; }
     }
 
     private void ToolProgress(string type,object value)

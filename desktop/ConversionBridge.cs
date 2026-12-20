@@ -64,7 +64,7 @@ internal sealed partial class StudioForm
             return true;
         }
 
-        if (renaming || momoCancellation != null || splitCancellation != null || converting)
+        if (momoCancellation != null || splitCancellation != null || converting)
             throw new MomoError("另一個批次仍在執行。");
         converting = true;
         try

@@ -1,0 +1,86 @@
+#lstTool{min-width:0;gap:7px}
+#lstTool .lst-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex:none;padding:6px 0}
+#lstTool .lst-heading h1{margin-bottom:3px}
+#lstTool .lst-heading>button{flex:none}
+#lstTool .lst-switcher{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;flex:none}
+#lstTool .lst-switcher button{min-width:0;min-height:32px;padding:5px 7px;font-size:.82rem;white-space:nowrap}
+#lstTool .lst-switcher button[aria-pressed=true]{background:var(--brand);color:white}
+#lstTool .lst-status{flex:none;min-height:18px;font-size:.82rem;line-height:1.4;overflow-wrap:anywhere}
+#lstTool .lst-status.error{color:#991a2d}
+#lstTool .lst-page{min-height:0;flex:1;overflow:auto;padding:1px 2px 6px;display:flex;flex-direction:column;gap:8px}
+#lstTool .lst-card{padding:11px 13px;min-width:0;flex:none}
+#lstTool .lst-card h2{font-size:1rem}
+#lstTool .lst-card button,#lstTool .lst-heading>button{min-height:32px;padding:5px 9px;font-size:.84rem}
+#lstTool .lst-state-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 14px;margin:0 0 12px}
+#lstTool .lst-state-grid dt,#lstTool .lst-api-grid dt{color:var(--muted);font-size:.75rem}
+#lstTool .lst-state-grid dd,#lstTool .lst-api-grid dd{margin:3px 0 0;font-weight:700;font-size:.87rem;overflow-wrap:anywhere}
+#lstTool .lst-primary-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+#lstTool #lstEnsure{background:var(--brand);color:white}
+#lstTool .lst-hint{font-size:.76rem;line-height:1.4;color:var(--muted);overflow-wrap:anywhere;margin-top:7px}
+#lstTool [role=status]{user-select:text}
+#lstTool .lst-maintenance>div{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+#lstTool .lst-login-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
+#lstTool .lst-schedule-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:9px}
+#lstTool .lst-login-fields label,#lstTool .lst-schedule-fields label{min-width:0;font-size:.8rem}
+#lstTool .lst-login-fields input,#lstTool .lst-schedule-fields input,#lstTool .lst-schedule-fields select{display:block;width:100%;min-width:0;min-height:33px;margin-top:5px;font-size:.87rem;padding:5px 7px}
+#lstTool .lst-device-row{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}
+#lstTool .lst-device-row code{user-select:all;color:var(--brand);font-size:.76rem;overflow-wrap:anywhere}
+#lstTool .lst-save-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:10px}
+#lstTool .lst-save-row .lst-hint{margin:0;flex:1 1 180px}
+#lstTool .lst-checkbox{display:inline-flex;align-items:center;gap:7px;font-size:.86rem}
+#lstTool input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--brand)}
+#lstTool .lst-weekdays{min-width:0;border:0;margin:10px 0 0;padding:0;display:flex;align-items:center;gap:5px 13px;flex-wrap:wrap}
+#lstTool .lst-weekdays legend{padding:0;margin:0 0 6px;font-size:.78rem;font-weight:700}
+#lstTool .lst-weekdays label{display:inline-flex;align-items:center;gap:4px;font-size:.81rem;font-weight:500}
+#lstTool .lst-api-grid{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr);gap:10px;margin:0 0 10px}
+#lstTool .lst-api-grid code{font-size:.81rem;user-select:all;overflow-wrap:anywhere}
+#lstTool .lst-api-confirm{margin-top:10px;padding:9px;border:1px solid #b68c4f;background:#fff8eb;border-radius:8px;font-size:.8rem}
+#lstTool .lst-api-confirm .lst-primary-actions{margin-top:7px}
+#lstTool .lst-row{display:flex;justify-content:space-between;align-items:center;gap:7px;flex-wrap:wrap}
+#lstTool .lst-row>div{display:flex;gap:5px}
+#lstTool .lst-events{list-style:none;padding:0;margin:9px 0 0}
+#lstTool .lst-events li{display:grid;grid-template-columns:108px minmax(0,1fr);gap:2px 10px;border-top:1px solid #cad3e2;padding:8px 0}
+#lstTool .lst-events time{font-size:.73rem;color:var(--muted)}
+#lstTool .lst-events strong{font-size:.82rem;display:block;overflow-wrap:anywhere}
+#lstTool .lst-events p{font-size:.74rem;color:var(--muted);overflow-wrap:anywhere;margin:3px 0 0;line-height:1.4}
+#lstTool .lst-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;font-size:.77rem}
+@media(max-width:620px){
+ #lstTool{gap:6px}
+ #lstTool .lst-heading p{font-size:.77rem}
+ #lstTool .lst-heading h1{font-size:1.25rem}
+ #lstTool .lst-card{padding:9px 10px}
+ #lstTool .lst-state-grid{gap:8px 10px}
+ #lstTool .lst-login-fields{gap:9px 11px}
+ #lstTool .lst-schedule-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin-top:8px}
+ #lstTool .lst-weekdays{margin-top:8px;gap:5px 14px}
+ #lstTool .lst-events li{grid-template-columns:86px minmax(0,1fr)}
+}
+@media(max-height:620px){
+ #lstTool{gap:4px}
+ #lstTool .lst-heading{padding:3px 0}
+ #lstTool .lst-heading h1{font-size:1.14rem;margin-bottom:0}
+ #lstTool .lst-heading p{display:none}
+ #lstTool .lst-card{padding:7px 9px}
+ #lstTool .lst-status{font-size:.75rem;min-height:17px}
+ #lstTool .lst-card button,#lstTool .lst-heading>button{min-height:30px;font-size:.78rem;padding:4px 8px}
+ #lstTool .lst-hint{font-size:.7rem;line-height:1.3;margin-top:5px}
+ #lstTool .lst-login-fields{gap:6px 9px}
+ #lstTool .lst-login-fields input,#lstTool .lst-schedule-fields input,#lstTool .lst-schedule-fields select{min-height:31px;margin-top:3px;font-size:.8rem}
+ #lstTool .lst-save-row{margin-top:7px}
+ #lstTool .lst-schedule-fields{gap:5px 10px;margin-top:5px}
+ #lstTool .lst-weekdays{margin-top:6px;gap:4px 10px}
+ #lstTool .lst-weekdays legend{margin-bottom:4px}
+ #lstTool .lst-events li{padding:6px 0}
+}
+@media(max-width:420px){
+ #lstTool .lst-switcher{gap:3px}
+ #lstTool .lst-switcher button{padding-inline:2px;min-height:29px;font-size:.71rem}
+ #lstTool .lst-heading{align-items:center}
+ #lstTool .lst-state-grid{gap:7px}
+ #lstTool .lst-state-grid dt{font-size:.68rem}
+ #lstTool .lst-state-grid dd{font-size:.75rem}
+ #lstTool .lst-row>div{flex-wrap:wrap}
+ #lstTool .lst-login-fields label,#lstTool .lst-schedule-fields label{font-size:.75rem}
+ #lstTool .lst-save-row .lst-hint{flex-basis:120px}
+ #lstTool .lst-api-grid{grid-template-columns:minmax(0,1fr);gap:8px}
+}
