@@ -12,6 +12,10 @@
   const hidden = '[hidden],[aria-hidden="true"],[inert],script,style,template,noscript';
   const rowSelector = '[role="article"][aria-label]';
   const compact = s => (s || '').replace(/[\u200b\u200e\u200f\ufeff]/g,'').replace(/\s+/gu,' ').trim().normalize('NFC');
+  // The receiver still gets only top-level comments and the original five
+  // fields. Raw Facebook totals and independently linked replies stay here.
+  const audits = new WeakMap();
+  let completedAudit = null;
 
   function facebook(href) {
     if (typeof href !== 'string' || !href || href.length > 8192 || /[\\\r\n\t]/.test(href)) return null;
@@ -231,6 +235,50 @@
     return pairs.size === 1 ? pairs.values().next().value : null;
   }
 
+  function readReplyRow(row) {
+    const label = compact(row.getAttribute('aria-label'));
+    const authors = [], stamps = [];
+    for (const anchor of row.querySelectorAll('a[href]')) {
+      if (anchor.closest(rowSelector) !== row || anchor.closest(hidden)) continue;
+      const url = facebook(anchor.getAttribute('href'));
+      if (!url) continue;
+      const source = post(url);
+      if (source) {
+        const parents = url.searchParams.getAll('comment_id');
+        const children = url.searchParams.getAll('reply_comment_id');
+        if (parents.length !== 1 || children.length !== 1 ||
+            !number.test(parents[0]) || !number.test(children[0]) || parents[0] === children[0]) continue;
+        stamps.push({source,anchor,parentId:parents[0],id:children[0]});
+        continue;
+      }
+      const key = commentKey(url), profile = person(url), name = profileText(anchor);
+      // A numeric-only author link cannot independently prove the child or
+      // its post. Require Facebook's encoded comment:<post>_<child> pair.
+      if (key?.post && profile && name && name.length <= 200 && label.includes(name))
+        authors.push({anchor,profile,name,...key});
+    }
+    const pairs = new Map();
+    for (const author of authors) for (const stamp of stamps) {
+      if (author.id !== stamp.id || !(author.anchor.compareDocumentPosition(stamp.anchor) & 4) ||
+          (number.test(stamp.source.key) && stamp.source.key !== author.post)) continue;
+      const value = {id:stamp.id,parentId:stamp.parentId,postId:author.post,
+        source:stamp.source.url,profileUrl:author.profile.url,name:author.name};
+      pairs.set(JSON.stringify(value),value);
+    }
+    return pairs.size === 1 ? pairs.values().next().value : null;
+  }
+
+  function topProof({author,stamp,source}) {
+    return {id:stamp.id,postId:author.post || (number.test(source.key) ? source.key : ''),
+      source:source.url,profileUrl:author.profile.url,name:author.name};
+  }
+  const sameProof = (a,b) => a && b && JSON.stringify(a) === JSON.stringify(b);
+  function validReply(reply, tops) {
+    const parent = tops.get(reply.parentId);
+    return parent && parent.id !== reply.id && parent.source === reply.source &&
+      parent.postId === reply.postId && !tops.has(reply.id);
+  }
+
   function metadata(scope, pageKeys) {
     let pageName = '';
     const counts = new Set(), headings = new Map();
@@ -313,7 +361,25 @@
     }
     const comments = [...rows.values()];
     const ownerName = comments.find(c=>c.byPage)?.name;
-    return {schema:'camp168-facebook-v1', postUrl:source.url, pageName:ownerName || pageName, expected, comments};
+    const result = {schema:'camp168-facebook-v1', postUrl:source.url, pageName:ownerName || pageName, expected, comments};
+    const tops = new Map();
+    for (const pair of pairs) {
+      const proof = topProof(pair), prior = tops.get(proof.id);
+      if (prior && !sameProof(prior,proof)) throw new Error('同一則留言的貼文資料不一致。');
+      tops.set(proof.id,proof);
+    }
+    const replies = new Map();
+    for (const row of doc.querySelectorAll(rowSelector)) {
+      if (row.closest(hidden)) continue;
+      const reply = readReplyRow(row);
+      if (!reply || reply.source !== source.url) continue;
+      const prior = replies.get(reply.id);
+      if (rows.has(reply.id) || (prior && !sameProof(prior,reply)))
+        throw new Error('同一個回覆 ID 出現不同的留言資料。');
+      replies.set(reply.id,reply);
+    }
+    audits.set(result,{rawTotal:expected,tops,replies});
+    return result;
   };
 
   // Re-read the visible comment links in the same isolated document. Facebook
@@ -326,7 +392,16 @@
     try {
       const current = globalThis.readDrawPost(scope,url);
       if (current.postUrl !== source) return false;
-      if (current.expected !== total) return 'count';
+      const audit = audits.get(current);
+      const verified = completedAudit;
+      if (verified && verified.doc === doc && verified.url === target.url && verified.source === source &&
+          verified.topTotal === total) {
+        if (audit.rawTotal !== verified.rawTotal || audit.rawTotal !== total + verified.replies.size) return 'count';
+        for (const [id,proof] of audit.tops)
+          if (!sameProof(verified.tops.get(id),proof)) return 'count';
+        for (const [id,reply] of audit.replies)
+          if (!validReply(reply,verified.tops) || !sameProof(verified.replies.get(id),reply)) return 'count';
+      } else if (current.expected !== total) return 'count';
       const canonical = post(facebook(source));
       if (!canonical) return false;
       if (target.key === canonical.key) return true;
@@ -375,6 +450,7 @@
 
   const more = /^(?:查看|顯示|載入|檢視|显示|加载)(?:更多|先前的?|之前的?|較早的?|更早的?|其他|另外)\s*(?:[\d,]+\s*則?)?\s*(?:留言|评论)$|^(?:view|see|load|show) (?:\d+ )?(?:more|previous|earlier) comments?$/i;
   const hiddenMore = /^(?:查看|檢視|顯示|显示)(?:[\d,]+\s*則?)?隱藏的?留言$|^查看隐藏的?评论$|^(?:view|see|show) hidden comments?$/i;
+  const replyMore = /^(?:(?:查看|檢視|顯示|显示|載入|加载)\s*(?:更多|先前的?|之前的?)?\s*(?:[\d,]+\s*則?\s*)?(?:回覆|回复)|(?:view|see|show|load)\s+(?:(?:more|previous)\s+)?(?:[\d,]+\s+)?repl(?:y|ies))$/i;
   const currentFilter = /^(?:最相關|最相關的留言|最相关|熱門留言|最新|最新留言|從新到舊|most relevant|top comments|newest|most recent)$/i;
   const allFilter = /^(?:所有留言|全部留言|所有评论|全部评论|all comments)$/i;
   function visibleControl(el) {
@@ -391,6 +467,17 @@
   }
   const named = (el, pattern) => pattern.test(compact(el.getAttribute('aria-label'))) ||
     pattern.test(compact(el.textContent));
+  function replyButtons(scope,tops,source) {
+    return [...scope.querySelectorAll('button,[role="button"]')].filter(el => {
+      if (!visibleControl(el) || !named(el,replyMore) || el.closest('[role="menu"]')) return false;
+      const row = el.closest(rowSelector), pair = row && readRow(row);
+      if (!pair || pair.source.url !== source || !sameProof(tops.get(pair.stamp.id),topProof(pair))) return false;
+      // Only the parent's ordinary view-replies control, never a button in
+      // message content, a nested reply, or an unrelated article.
+      const {body} = message(row,pair.author,pair.stamp);
+      return !body?.contains(el);
+    });
+  }
   function scrollArea(row, scope, doc) {
     for (let p=row?.parentElement; p && p!==doc.body; p=p.parentElement) {
       if (p.clientHeight && p.scrollHeight > p.clientHeight + 4 &&
@@ -415,6 +502,8 @@
     const {signal,onProgress,timeoutMs=115000,idleMs=12000} = options;
     const target = post(facebook(postUrl));
     const start = Date.now(), rows = new Map();
+    const tops = new Map(), replyCandidates = new Map(), replies = new Map();
+    completedAudit = null;
     let changedAt=start, lastAction=0, latest, expected=null, filterChecked=false;
     let lastProgress='', lastNudge=0, lastPressed=null, previousCount=0;
     const progress = phase => {
@@ -456,6 +545,22 @@
       if (latest && snapshot.postUrl !== latest.postUrl)
         throw new Error('載入了不同的貼文，已停止讀取。請單獨開啟活動貼文。');
       latest=snapshot;
+      const audit = audits.get(snapshot);
+      for (const [id,proof] of audit.tops) {
+        const prior = tops.get(id);
+        if (prior && !sameProof(prior,proof)) throw new Error('同一則留言的貼文資料已變更。');
+        if (replyCandidates.has(id)) throw new Error('回覆 ID 與頂層留言重複。');
+        tops.set(id,proof);
+      }
+      for (const [id,reply] of audit.replies) {
+        const prior = replyCandidates.get(id);
+        if (tops.has(id) || (prior && !sameProof(prior,reply)))
+          throw new Error('同一個回覆 ID 出現不同的留言資料。');
+        replyCandidates.set(id,reply);
+      }
+      for (const [id,reply] of replyCandidates) {
+        if (validReply(reply,tops)) replies.set(id,reply);
+      }
       for (const row of snapshot.comments) {
         const prior=rows.get(row.id);
         if (prior && (prior.name!==row.name || prior.profileUrl!==row.profileUrl ||
@@ -465,16 +570,20 @@
         if (!row.avatarUrl && prior?.avatarUrl) row.avatarUrl = prior.avatarUrl;
         rows.set(row.id,row);
       }
-      if (previousCount!==rows.size) {
-        previousCount=rows.size;
+      if (previousCount!==rows.size+replies.size) {
+        previousCount=rows.size+replies.size;
         changedAt=Date.now();
         lastPressed=null;
       }
-      if (rows.size===expected) {
-        progress('已核對全部留言');
+      if (rows.size+replies.size===expected) {
+        completedAudit = {doc,url:target.url,source:latest.postUrl,rawTotal:expected,
+          topTotal:rows.size,tops:new Map(tops),replies:new Map(replies)};
+        expected = rows.size;
+        progress(replies.size ? '已核對頂層留言，已排除 ' + replies.size +
+          ' 則回覆（原總數 ' + completedAudit.rawTotal + '）' : '已核對全部留言');
         return {...latest,expected,comments:[...rows.values()]};
       }
-      if (rows.size>20000 || (expected && rows.size>expected))
+      if (rows.size+replies.size>20000 || (expected && rows.size+replies.size>expected))
         throw new Error('已讀筆數超過貼文總數。已停止傳送，請重新確認貼文。');
       const controls = buttons(scope);
       if (!filterChecked) {
@@ -495,7 +604,8 @@
                 (named(el,allFilter)||[...el.querySelectorAll('span')].some(x=>named(x,allFilter))));
             if (all.length===1) {
               all[0].click();
-              rows.clear(); previousCount=0; latest=null; expected=null;
+              rows.clear(); tops.clear(); replyCandidates.clear(); replies.clear();
+              previousCount=0; latest=null; expected=null;
               changedAt=Date.now();
               await pause(540,signal);
               break;
@@ -505,11 +615,12 @@
         }
       }
       const now = Date.now();
-      const button = controls.find(el=>named(el,more)) || controls.find(el=>named(el,hiddenMore));
+      const button = controls.find(el=>named(el,more)) || controls.find(el=>named(el,hiddenMore)) ||
+        replyButtons(scope,tops,snapshot.postUrl)[0];
       const loading = [...scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]')]
         .some(el=>!el.closest(rowSelector) && !el.closest(hidden) && el.getClientRects().length);
       if (button) {
-        progress(named(button,hiddenMore)?'查看隱藏的留言':'載入更多留言');
+        progress(named(button,hiddenMore)?'查看隱藏的留言':named(button,replyMore)?'核對已展開回覆':'載入更多留言');
         if (!loading && (lastPressed!==button || now-lastAction>3200)) {
           lastPressed=button;
           lastAction=now;

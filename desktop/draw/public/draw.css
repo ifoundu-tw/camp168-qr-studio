@@ -255,3 +255,29 @@ body:has(#award-page:not([hidden])){overflow:hidden}
  #award-page-number{margin-top:5px}
  #award-tools{gap:5px}
 }
+
+/* Fit each award page to its visible winner count, up to twenty. */
+#award-page.adaptive{padding:24px;gap:14px;overflow:auto}
+#award-page.adaptive #award-card{width:min(100%,1000px);height:var(--card-height,720px);min-height:0;padding:var(--card-padding-y,28px) var(--card-padding-x,40px);justify-content:center}
+#award-page.adaptive .award-crown{height:var(--crown-size,36px);margin-bottom:5px;flex:none}
+#award-page.adaptive #award-title{font-size:var(--title-size,46px);line-height:1.23;flex:none}
+#award-page.adaptive #award-prize{max-width:100%;margin-top:10px;color:#96691f;font-size:var(--prize-size,24px);font-weight:700;line-height:1.25;letter-spacing:.03em;text-wrap:balance;overflow-wrap:anywhere;flex:none}
+#award-page.adaptive #award-meta{font-size:var(--meta-size,18px);margin-top:8px;gap:12px;flex:none}
+#award-page.adaptive #award-meta::before,#award-page.adaptive #award-meta::after{width:clamp(20px,5vw,70px)}
+#award-page.adaptive #award-list{display:grid;grid-template-columns:repeat(var(--tracks,8),minmax(0,1fr));grid-auto-rows:var(--tile-height,80px);gap:var(--row-gap,10px) var(--column-gap,14px);margin-top:var(--list-margin,22px);width:100%;padding:0;flex:none}
+#award-page.adaptive #award-list li{grid-column:span 2;min-width:0;min-height:0;height:var(--tile-height,80px);padding:var(--tile-padding,8px) var(--tile-padding-x,12px);display:flex;flex-direction:row;align-items:center;justify-content:flex-start;text-align:left;gap:var(--person-gap,10px);border:1px solid #e7d8b8;border-radius:12px;background:#fffdf9ea;box-shadow:0 3px 6px #80551b09}
+#award-page.adaptive #award-list li .award-initial{display:grid;place-items:center;flex:none;width:var(--avatar-size,40px);height:var(--avatar-size,40px);font-size:var(--initial-size,19px);outline:1px solid #d4ad65;outline-offset:2px;overflow:hidden;box-shadow:none}
+#award-page.adaptive #award-list li .award-initial .portrait{width:100%;height:100%;margin:0}
+#award-page.adaptive #award-list li .award-name{min-width:0;font-size:var(--name-size,22px);line-height:1.2;letter-spacing:0;overflow-wrap:anywhere;text-wrap:balance}
+#award-page.adaptive[data-hero="true"] #award-list li{flex-direction:column;align-items:center;justify-content:center;text-align:center;border:0;background:none;box-shadow:none;padding:0;gap:var(--person-gap,24px)}
+#award-page.adaptive[data-hero="true"][data-hero-row="true"] #award-list li{flex-direction:row;text-align:left}
+#award-page.adaptive[data-hero="true"] #award-list li .award-initial{outline-width:2px;outline-offset:4px;box-shadow:0 7px 18px #a479322b}
+
+#award-tools{flex-wrap:wrap;justify-content:center;gap:10px 12px}
+#award-tools label{flex:1 1 calc(50% - 6px)}
+#award-tools #award-event,#award-tools #award-prize-input{min-width:0;height:38px;min-height:38px;margin:0;background:#ffffff0e;border-color:#ffffff78;color:white;padding:6px 12px}
+#award-tools #award-prize-input::placeholder{color:#e4eaf4a8}
+#award-page.adaptive #award-title.long{font-size:var(--title-size,39px)}
+#award-page.adaptive #award-page-number{flex:none;font-size:14px;margin-top:12px}
+@media(max-width:710px){#award-tools label{flex-basis:100%}#award-tools button{flex:1 0 auto}}
+@media(max-width:600px){#award-page.adaptive{padding:12px;gap:10px}}

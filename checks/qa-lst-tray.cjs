@@ -19,6 +19,25 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 internal sealed class MomoError:Exception{internal MomoError(string text):base(text){}}
+// This fixture exercises the real tray/owner lifecycle with desktop features
+// disabled. Any attempt to start or mutate a native desktop must fail the
+// fixture process immediately, including calls swallowed by product handlers.
+internal sealed class NativeDesktopSnapshot{
+    public object[] Groups=new object[0];
+    public string State="stopped",Notice="";
+    public bool Running=false,Pending=false,LayoutLocked=false;
+    public int Pid=0;
+}
+internal sealed class NativeDesktopSession:IDisposable{
+    internal NativeDesktopSession(Form owner,string profile,Action changed){}
+    private static void Unexpected(){Console.Error.WriteLine("Tray fixture attempted native desktop access");Environment.Exit(99);}
+    internal NativeDesktopSnapshot Snapshot(){return new NativeDesktopSnapshot();}
+    internal void Poll(){} internal void Stop(){} public void Dispose(){}
+    internal void Start(){Unexpected();} internal void Create(string title){Unexpected();}
+    internal void Rename(string id,string title){Unexpected();} internal void Remove(string id){Unexpected();}
+    internal void Auto(){Unexpected();} internal void SetLayoutLocked(bool locked){Unexpected();}
+    internal void SetColor(string id,string color){Unexpected();} internal void SetOpacity(string id,double opacity){Unexpected();}
+}
 internal sealed class Owner:Form{
     internal bool updateHandoff=false;
     internal Owner(){Opacity=0;ShowInTaskbar=false;}
@@ -74,10 +93,12 @@ test('Close-to-tray keeps the HWND and safely replaces its module hooks', {timeo
     const desktop=path.resolve(__dirname,'..','desktop');
     const bridge=fs.readFileSync(path.join(desktop,'LstBridge.cs'),'utf8'),entryStart=bridge.indexOf('internal sealed class StudioLstEntry:');assert.ok(entryStart>0);
     const entry=path.join(dir,'Entry.cs');fs.writeFileSync(entry,'using System;using System.Windows.Forms;using System.Runtime.InteropServices;\n'+bridge.slice(entryStart),'utf8');
-    execFileSync(path.join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),[
+    const framework=path.join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319');
+    execFileSync(path.join(framework,'csc.exe'),[
       '/nologo','/target:exe','/platform:x64','/codepage:65001','/out:'+exe,
-      '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Security.dll','/r:System.Net.Http.dll',
-      path.join(desktop,'DesktopOrganizer.cs'),file,entry,
+      '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Security.dll','/r:System.Net.Http.dll','/r:System.Xaml.dll',
+      ...['WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','WindowsFormsIntegration.dll'].map(name=>'/r:'+path.join(framework,'WPF',name)),
+      path.join(desktop,'DesktopOrganizer.cs'),path.join(desktop,'NoteSurface.cs'),file,entry,
     ],{windowsHide:true,encoding:'utf8'});
     const result=execFileSync(exe,[dir],{windowsHide:true,encoding:'utf8',timeout:20000});assert.match(result,/ALL-PASSED/);
   }finally{

@@ -76,8 +76,13 @@
 </section>
 <section id="draw-conditions" class="card" hidden inert><h2>抽獎條件</h2>
 <label for="comment-mode">留言條件</label>
-<select id="comment-mode"><option value="exact">指定留言</option><option value="any" selected>有留言即可</option></select>
-<div id="phrase-rule"><label for="phrase">指定留言文字</label><input id="phrase" placeholder="輸入活動指定的留言文字"><p class="sub">包含指定文字即可，前後可有其他內容。</p></div>
+<select id="comment-mode"><option value="exact">包含關鍵字</option><option value="any" selected>有留言即可</option></select>
+<div id="phrase-rule">
+<label for="phrase">包含關鍵字 1</label><input id="phrase" placeholder="例如：我要參加">
+<label for="phrase-2">包含關鍵字 2</label><input id="phrase-2" placeholder="選填">
+<label for="phrase-3">包含關鍵字 3</label><input id="phrase-3" placeholder="選填">
+<label for="keyword-match">關鍵字組合</label><select id="keyword-match"><option value="any">包含任一關鍵字</option><option value="all">同時包含所有關鍵字</option></select>
+<p class="sub">最多 3 組，空白欄位略過。選擇同時包含時，關鍵字須出現在同一則留言。</p></div>
 <div id="fb-entry-rule">
 <label for="entry-mode">抽獎機會</label>
 <select id="entry-mode" aria-describedby="entry-help"><option value="comment">每則留言一次</option><option value="account">每個帳號一次</option></select>
@@ -121,7 +126,7 @@
 </section>
 </div>
 </main>
-<section id="award-page" aria-labelledby="award-title" hidden>
+<section id="award-page" class="adaptive" aria-labelledby="award-title" hidden>
   <article id="award-card">
     <svg class="award-streamers" viewBox="0 0 260 132" aria-hidden="true" focusable="false">
       <defs>
@@ -165,12 +170,14 @@
       </g>
     </svg>
     <h1 id="award-title">中獎名單</h1>
+    <p id="award-prize" hidden></p>
     <p id="award-meta"></p>
     <ol id="award-list" aria-label="得獎者"></ol>
     <div id="award-page-number" hidden></div>
   </article>
   <div id="award-tools">
     <label for="award-event">活動標題<input id="award-event" type="text" value="中獎名單" maxlength="32" autocomplete="off"></label>
+    <label for="award-prize-input">獎項名稱<input id="award-prize-input" type="text" maxlength="80" autocomplete="off" placeholder="選填，最多 80 字"></label>
     <button type="button" id="award-prev">上一頁</button>
     <button type="button" id="award-next">下一頁</button>
     <button type="button" id="award-clean" title="隱藏操作列，點畫面或按 Esc 還原">純截圖模式</button>

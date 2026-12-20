@@ -34,7 +34,7 @@ function portraitViewCounts() {
 }
 
 function newActivity(entryMode) {
-  return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', draw: null, page: 0};
+  return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', prizeName: '', draw: null, page: 0};
 }
 
 const active = () => state[platform];
@@ -88,12 +88,18 @@ function minimumMentions(activity) {
   return /^\d+$/.test(value) && Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 
+function activeKeywords(activity) {
+  return [...new Set([activity.phrase,activity.phrase2,activity.phrase3]
+    .map(value=>typeof value==='string'?value.trim():'').filter(Boolean))];
+}
+
 function qualified(activity) {
   const minimum = minimumMentions(activity);
   // Keep the existing option value for compatibility with the draw controls.
   const requiresPhrase = activity.commentMode === 'exact';
-  const phrase = activity.phrase.trim();
-  if (minimum === null || (requiresPhrase && !phrase)) return [];
+  const keywords = activeKeywords(activity);
+  const keywordMatch = activity.keywordMatch || 'any';
+  if (minimum === null || (requiresPhrase && (!keywords.length || !['any','all'].includes(keywordMatch)))) return [];
 
   const byComment = activity.entryMode === 'comment';
   const seenAccounts = new Set();
@@ -101,7 +107,9 @@ function qualified(activity) {
   for (const [index, comment] of activity.comments.entries()) {
     if (comment.byPage) continue;
     if (!byComment && (!comment.account || seenAccounts.has(comment.account))) continue;
-    if (requiresPhrase && !comment.text.includes(phrase)) continue;
+    if (requiresPhrase && !(keywordMatch === 'all'
+      ? keywords.every(keyword=>comment.text.includes(keyword))
+      : keywords.some(keyword=>comment.text.includes(keyword)))) continue;
     const tagCount = tagTotal(comment);
     if (tagCount < minimum) continue;
     if (!byComment) seenAccounts.add(comment.account);
@@ -341,8 +349,9 @@ function drawBlocker(activity, eligible, want, invalidMentions) {
   if (!activity.comments.length) return '請先匯入貼文留言。';
   if (invalidMentions) return '請修正最少標註人數。';
   if (activity.commentMode === 'exact') {
-    if (!activity.phrase.trim()) return '請輸入指定留言文字。';
-    if (!eligible) return '目前沒有符合條件的留言。請確認留言包含指定文字，並核對其他抽獎條件。';
+    if (!activeKeywords(activity).length) return '請至少輸入 1 組包含關鍵字。';
+    if (!['any','all'].includes(activity.keywordMatch || 'any')) return '請選擇有效的關鍵字組合。';
+    if (!eligible) return '目前沒有符合條件的留言。請確認留言符合選擇的關鍵字組合，並核對其他抽獎條件。';
   }
   if (!eligible) return '目前沒有可抽選的留言，請核對抽獎條件。';
   if (!Number.isInteger(want) || want < 1 || want > 1000) return '請填入 1 到 1000 的整數作為得獎名額。';
@@ -399,6 +408,7 @@ function render() {
   $('fb').setAttribute('aria-pressed', String(platform === 'fb'));
   $('ig').setAttribute('aria-pressed', String(platform === 'ig'));
   $('phrase-rule').hidden = activity.commentMode !== 'exact';
+  $('keyword-match').value = activity.keywordMatch || 'any';
   $('fb-entry-rule').hidden = platform !== 'fb';
   $('entry-mode').value = activity.entryMode;
   $('entry-help').textContent = byComment
@@ -455,7 +465,7 @@ function render() {
   for (const id of ['chrome-start','chrome-setup-start']) {
     $(id).disabled = busy || Boolean(draw) || !chromeMode();
   }
-  for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
+  for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','phrase-2','phrase-3','keyword-match','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
     $(id).disabled = busy || (locked && id !== 'fb' && id !== 'ig') ||
       (Boolean(draw) && !['fb','ig','post-url','import-url'].includes(id));
   }
@@ -575,6 +585,9 @@ function selectPlatform(next) {
 
   $('comment-mode').value = active().commentMode;
   $('phrase').value = active().phrase;
+  $('phrase-2').value = active().phrase2 || '';
+  $('phrase-3').value = active().phrase3 || '';
+  $('keyword-match').value = active().keywordMatch || 'any';
   $('mention-minimum').value = active().mentionMinimum;
   $('quantity').value = active().quantity;
   refreshPosts();
@@ -1103,7 +1116,7 @@ function loadDemo() {
   chromeStatus();
   activity.source = {title: labels[platform] + ' 示範留言', link: '', demo:true};
   activity.page = 0;
-  if (platform === 'fb' && !activity.phrase) {
+  if (platform === 'fb' && !activeKeywords(activity).length) {
     activity.phrase = '我要參加';
     $('phrase').value = activity.phrase;
   }
@@ -1112,8 +1125,8 @@ function loadDemo() {
 }
 
 // Render only confirmed winners. Keep the roster, its links and controls off the award sheet.
-const awardSize = 6;
-let awardPage = 0, previousScroll = 0;
+const awardSize = 20;
+let awardPage = 0, previousScroll = 0, awardLayoutFrame = 0;
 const awardSection = $('award-page');
 const awardNames = () => active().draw?.rows.filter(row => row.status === 'pass') || [];
 const initial = name => {
@@ -1128,6 +1141,80 @@ function updateAwardTitle() {
   title.textContent = active().awardTitle?.trim() || '中獎名單';
   title.classList.toggle('long', Array.from(title.textContent).length > 12);
 }
+function updateAwardPrize() {
+  const prize=$('award-prize');
+  prize.textContent=(active().prizeName || '').trim();
+  prize.hidden=!prize.textContent;
+  scheduleAwardLayout();
+}
+
+function scheduleAwardLayout() {
+  cancelAnimationFrame(awardLayoutFrame);
+  awardLayoutFrame=requestAnimationFrame(fitAwardLayout);
+}
+
+function fitAwardLayout() {
+  if (awardSection.hidden) return;
+  const card=$('award-card'),list=$('award-list'),count=list.children.length;
+  if (!count) return;
+  const set=(name,value)=>awardSection.style.setProperty(name,value);
+  const compact=innerWidth<=600,outerPadding=compact?12:24,sectionGap=compact?10:14;
+  const tools=$('award-tools');
+  const toolsHeight=tools.hidden?0:tools.getBoundingClientRect().height+sectionGap;
+  const cardHeight=Math.max(220,Math.min(720,innerHeight-outerPadding*2-toolsHeight));
+  const scale=Math.min(1,Math.max(.55,cardHeight/720)),hero=count<=3;
+  awardSection.dataset.hero=String(hero);
+  set('--card-height',cardHeight+'px');
+  set('--card-padding-y',Math.round(28*scale)+'px');
+  set('--card-padding-x',(compact?18:innerWidth<=1000?28:40)+'px');
+  set('--crown-size',Math.round((hero?46:36)*scale)+'px');
+  set('--title-size',Math.round((hero?54:46)*( $('award-title').classList.contains('long')?.75:1)*scale)+'px');
+  set('--meta-size',Math.max(12,Math.round(18*scale))+'px');
+  set('--list-margin',Math.round((hero?30:22)*scale)+'px');
+  set('--prize-size',Math.round((count>=13?24:28)*scale)+'px');
+  const style=getComputedStyle(card),contentWidth=card.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+  let columns=count<=3?count:count<=6?2:count<=12?3:4;
+  if(contentWidth<700) columns=Math.min(columns,3);
+  if(contentWidth<480) columns=Math.min(columns,2);
+  if(contentWidth<350&&hero) columns=1;
+  const rows=Math.ceil(count/columns),gap=Math.max(6,Math.round((hero?20:count<=6?16:count<=12?12:10)*scale)),columnGap=compact?8:14;
+  awardSection.dataset.columns=columns;
+  awardSection.dataset.rows=rows;
+  awardSection.dataset.heroRow=String(hero&&columns===1&&count>1);
+  set('--tracks',columns*2);set('--row-gap',gap+'px');set('--column-gap',columnGap+'px');
+  for(const item of list.children) item.style.gridColumn='span 2';
+  const remainder=count%columns;
+  if(remainder) list.children[count-remainder].style.gridColumn=(columns-remainder+1)+' / span 2';
+  const blockHeight=node=>{
+    if(node.hidden) return 0;
+    const css=getComputedStyle(node);
+    return node.getBoundingClientRect().height+parseFloat(css.marginTop)+parseFloat(css.marginBottom);
+  };
+  const headerHeight=()=>['.award-crown','#award-title','#award-prize','#award-meta'].reduce((total,selector)=>total+blockHeight(card.querySelector(selector)),0);
+  const footerHeight=blockHeight($('award-page-number'));
+  const minimumTileHeight=hero?(columns===1&&count>1?92:180):38;
+  const listMargin=parseFloat(getComputedStyle(list).marginTop);
+  const headerRoom=card.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)-footerHeight-listMargin-minimumTileHeight*rows-gap*(rows-1);
+  for(const [selector,variable] of [['#award-prize','--prize-size'],['#award-title','--title-size']]) {
+    const label=card.querySelector(selector);
+    for(let size=parseFloat(getComputedStyle(label).fontSize);!label.hidden&&size>12&&headerHeight()>headerRoom;size--)set(variable,(size-1)+'px');
+  }
+  const room=card.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)-headerHeight()-footerHeight-listMargin;
+  const maximum=hero?(count===1?300:250):count<=6?116:count<=12?98:80;
+  const tileHeight=Math.min(maximum,Math.floor((room-gap*(rows-1))/rows)),tileWidth=(contentWidth-columnGap*(columns-1))/columns;
+  const tilePadding=hero?0:Math.max(4,Math.min(8,Math.floor(tileHeight*.12))),tilePaddingX=compact?8:12;
+  const avatar=hero?Math.floor(Math.min(count===1?132:106,tileHeight*.48,tileWidth*.65)):Math.floor(Math.max(24,Math.min(count<=6?62:count<=12?50:40,tileHeight-tilePadding*2-4,tileWidth*.3)));
+  const nameSize=hero?Math.round((count===1?44:36)*scale):Math.round((count<=6?30:count<=12?26:22)*scale);
+  set('--tile-height',tileHeight+'px');set('--tile-padding',tilePadding+'px');set('--tile-padding-x',tilePaddingX+'px');set('--avatar-size',avatar+'px');
+  set('--initial-size',Math.round(avatar*.47)+'px');set('--person-gap',(hero?Math.round(24*scale):compact?7:10)+'px');set('--name-size',Math.max(14,nameSize)+'px');
+  for(const label of list.querySelectorAll('.award-name')) {
+    label.style.fontSize='';
+    const item=label.parentElement;
+    const available=hero&&awardSection.dataset.heroRow!=='true'?tileHeight-avatar-parseFloat(getComputedStyle(item).gap):tileHeight-tilePadding*2-2;
+    for(let size=parseFloat(getComputedStyle(label).fontSize);size>11&&(label.scrollHeight>available+1||label.scrollWidth>label.clientWidth+1);size--)label.style.fontSize=(size-1)+'px';
+  }
+}
+
 function drawAwardPage() {
   const winners = awardNames();
   const pages = Math.max(1,Math.ceil(winners.length / awardSize));
@@ -1160,10 +1247,12 @@ function drawAwardPage() {
   $('award-prev').hidden = $('award-next').hidden = pages === 1;
   $('award-prev').disabled = awardPage === 0;
   $('award-next').disabled = awardPage === pages-1;
+  updateAwardPrize();
 }
 function cleanAward(clean) {
   awardSection.classList.toggle('clean',clean);
   $('award-tools').hidden = clean;
+  scheduleAwardLayout();
   if (clean) awardSection.focus({preventScroll:true});
   else $('award-clean').focus({preventScroll:true});
 }
@@ -1172,6 +1261,7 @@ $('show-winners').onclick = () => {
   previousScroll = window.scrollY;
   awardPage = 0;
   $('award-event').value = active().awardTitle ?? '中獎名單';
+  $('award-prize-input').value = active().prizeName || '';
   drawAwardPage();
   document.querySelector('main').hidden = true;
   awardSection.hidden = false;
@@ -1188,6 +1278,11 @@ $('award-close').onclick = () => {
 $('award-event').oninput = event => {
   active().awardTitle = event.target.value;
   updateAwardTitle();
+  scheduleAwardLayout();
+};
+$('award-prize-input').oninput = event => {
+  active().prizeName = event.target.value;
+  updateAwardPrize();
 };
 $('award-prev').onclick = () => { awardPage--; drawAwardPage(); };
 $('award-next').onclick = () => { awardPage++; drawAwardPage(); };
@@ -1201,12 +1296,16 @@ window.addEventListener('keydown',event => {
     event.preventDefault();
     if ($('award-tools').hidden) cleanAward(false);
     else $('award-close').click();
-  } else if (event.target !== $('award-event') && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+  } else if (event.target !== $('award-event') && event.target !== $('award-prize-input') && ['ArrowLeft','ArrowRight'].includes(event.key)) {
     event.preventDefault();
     awardPage += event.key === 'ArrowLeft' ? -1 : 1;
     drawAwardPage();
   }
 });
+
+window.addEventListener('resize',scheduleAwardLayout);
+document.fonts.ready.then(scheduleAwardLayout);
+new ResizeObserver(scheduleAwardLayout).observe($('award-tools'));
 
 const checks = ['like','share'];
 function reviewControls(activity, candidate) {
@@ -1326,7 +1425,18 @@ $('import-id').onclick = () => api('comments', {id:$('post-id').value.trim()});
 
 $('comment-mode').onchange = event => { active().commentMode = event.target.value; render(); };
 $('entry-mode').onchange = event => { active().entryMode = event.target.value; render(); };
-$('phrase').oninput = event => { active().phrase = event.target.value; render(); };
+for (const [id,field] of [['phrase','phrase'],['phrase-2','phrase2'],['phrase-3','phrase3']]) {
+  $(id).oninput = event => {
+    if (chromeLocked() || busy || active().draw) return;
+    active()[field] = event.target.value;
+    render();
+  };
+}
+$('keyword-match').onchange = event => {
+  if (chromeLocked() || busy || active().draw) return;
+  active().keywordMatch = event.target.value;
+  render();
+};
 $('mention-minimum').oninput = event => { active().mentionMinimum = event.target.value; render(); };
 $('quantity').oninput = event => { active().quantity = event.target.value; render(); };
 $('draw').onclick = () => {

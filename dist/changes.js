@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-18T17:37:54+08:00');
+  const publishedAt = Date.parse('2026-12-20T08:22:49.079Z');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '修正桌面核心停止還原卡住，並保留自動排列切換前的分類成員，避免重新啟用時分類內容遺失。'
+    '抽獎支援三組關鍵字、獎項名稱及20人自動排版，修正回覆筆數核對。'
   ];
 
   const version = globalThis.camp168AppVersion;
