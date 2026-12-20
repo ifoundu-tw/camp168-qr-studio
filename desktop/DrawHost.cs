@@ -12,7 +12,7 @@ internal sealed partial class StudioForm
 {
     private const string DrawOrigin = "https://draw.camp168-qr.local";
     private readonly DrawConnection draw = new DrawConnection();
-    private void CloseDraw() { draw.Dispose(); }
+    private void CloseDraw() { CloseAwardExport(); draw.Dispose(); }
     private bool privateTasksStarted;
     private readonly CancellationTokenSource privateTaskLifetime = new CancellationTokenSource();
     private void StartPrivateTasks()
@@ -106,6 +106,18 @@ internal sealed partial class StudioForm
                 args.Response = env.CreateWebResourceResponse(null,403,"Forbidden",common);
                 return;
             }
+            if (path.StartsWith("/award/",StringComparison.Ordinal))
+            {
+                if (!headersIn.Contains("Origin") || headersIn.GetHeader("Origin") != DrawOrigin || token.Length != 0)
+                {
+                    args.Response = env.CreateWebResourceResponse(null,403,"Forbidden",common);
+                    return;
+                }
+                var awardResult = await HandleAwardExport(path,json.Deserialize<System.Collections.Generic.Dictionary<string,object>>(payload));
+                args.Response = env.CreateWebResourceResponse(StudioHotReload.Text(json.Serialize(awardResult)),200,"OK",
+                    "Content-Type: application/json; charset=utf-8\r\n" + common);
+                return;
+            }
             if (path == "/chrome/folder" || path == "/chrome/setup")
             {
                 var folder = await Task.Run(() => DrawConnection.ExtensionFolder());
@@ -132,12 +144,18 @@ internal sealed partial class StudioForm
                 args.Response = env.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(result.Substring(4))),
                     status,status == 200 ? "OK" : "Request failed","Content-Type: application/json; charset=utf-8\r\n" + common);
         }
-        catch
+        catch (Exception error)
         {
             if (!IsDisposed)
-                args.Response = env.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(
-                    "{\"error\":\"無法啟動本機抽獎服務，請重試或重新開啟小工具。\"}")),503,"Unavailable",
-                    "Content-Type: application/json; charset=utf-8\r\n" + common);
+            {
+                bool award = url.AbsolutePath.StartsWith("/award/",StringComparison.Ordinal);
+                string message = award ? (error is MomoError ? error.Message :
+                    error is UnauthorizedAccessException ? "沒有寫入權限，請重新選擇輸出位置。" :
+                    "無法匯出圖片，請確認視窗完整顯示且輸出位置仍可使用後重試。") :
+                    "無法啟動本機抽獎服務，請重試或重新開啟小工具。";
+                args.Response = env.CreateWebResourceResponse(StudioHotReload.Text(json.Serialize(new {error=message})),
+                    award ? 409 : 503,award ? "Conflict" : "Unavailable","Content-Type: application/json; charset=utf-8\r\n" + common);
+            }
         }
         finally {
             try { hold.Complete(); }
@@ -150,6 +168,7 @@ internal sealed partial class StudioForm
     {
         switch (path)
         {
+            case "/award/begin": case "/award/capture": case "/award/finish": return true;
             case "/chrome/start": case "/chrome/poll": case "/chrome/close": case "/chrome/folder": case "/chrome/setup":
             case "/api/meta": case "/meta-login/state": case "/meta-login/save":
             case "/meta-login/clear": case "/meta-login/begin": case "/meta-login/cancel": return true;

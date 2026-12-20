@@ -14,6 +14,7 @@ $sources = @('Program.cs','DrawHost.cs','DrawHotReload.cs','StudioHotReload.cs',
 $dist = (Resolve-Path (Join-Path $PSScriptRoot '../dist')).Path
 $output = [IO.Path]::GetFullPath($OutputPath)
 $sources += Join-Path $PSScriptRoot 'ChromeSetup.cs'
+$sources += Join-Path $PSScriptRoot 'DrawAwardExport.cs'
 $sources += Join-Path $PSScriptRoot 'ChromeExtension.cs'
 $sources += Join-Path $PSScriptRoot 'DesktopOrganizer.cs'
 $sources += Join-Path $PSScriptRoot 'NoteSurface.cs'

@@ -5,6 +5,31 @@
   const loaded = document.currentScript.dataset;
   const development = Boolean(loaded.script && loaded.css);
   const drawOrigin = 'https://draw.camp168-qr.local';
+  // A draw child may only lock navigation for its own PNG export. This does
+  // not relay native actions, file paths or arbitrary scripts to the host.
+  let awardUnlock = null;
+  addEventListener('message', event => {
+    const frame = document.querySelector('#drawTool iframe[src]');
+    if (!frame || event.origin !== drawOrigin || event.source !== frame.contentWindow ||
+        event.data?.type !== 'camp168:award-export-lock' || typeof event.data.locked !== 'boolean' ||
+        !/^[a-f0-9-]{36}$/.test(event.data.nonce || '')) return;
+    if (event.data.locked) {
+      if (!awardUnlock) {
+        const nodes = [...document.querySelectorAll('.top,.category-switcher')];
+        const saved = nodes.map(node => [node,node.inert]);
+        saved.forEach(([node]) => { node.inert=true; });
+        const timer=setTimeout(unlock,11*60*1000);
+        function unlock() {
+          clearTimeout(timer);frame.removeEventListener('load',unlock);
+          saved.forEach(([node,inert]) => { node.inert=inert; });
+          delete frame.dataset.awardExportLock;awardUnlock=null;
+        }
+        awardUnlock=unlock;frame.addEventListener('load',unlock,{once:true});
+      }
+      frame.dataset.awardExportLock=event.data.nonce;
+    } else if (awardUnlock) awardUnlock();
+    event.source.postMessage({type:'camp168:award-export-locked',nonce:event.data.nonce},drawOrigin);
+  });
   const mounted = new Set();
   let initialized = false;
   globalThis.CampStudioHot = Object.freeze({

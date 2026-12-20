@@ -34,11 +34,17 @@ function portraitViewCounts() {
 }
 
 function newActivity(entryMode) {
-  return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', prizeName: '', draw: null, page: 0};
+  return {posts: [], comments: [], source: null, assetId:'', entryMode, commentMode:'any', phrase: '', mentionMinimum: '', like:false, share:false, quantity: '1', prizeName: '', drawMode:'single', groups:[
+    {id:'group-1',name:'中壢',keyword:'中壢',quantity:'10',prizeName:''},
+    {id:'group-2',name:'台中',keyword:'台中',quantity:'10',prizeName:''},
+    {id:'group-3',name:'高雄',keyword:'高雄',quantity:'10',prizeName:''}
+  ], draw: null, page: 0};
 }
 
 const active = () => state[platform];
 const chromeMode = () => methods[platform] === 'free';
+const isDrawBusy = () => busy || awardExportBusy;
+const grouped = activity => activity.drawMode === 'groups';
 // A verified Chrome roster, or a draw started in this view after verification,
 // stays usable when the one-shot receiver closes. Merely having entries (e.g.
 // a demo or a roster imported with an access token) is not verification.
@@ -48,7 +54,8 @@ const chromeLocked = () => chromeMode() && !active().source?.chrome && !active()
 // Hidden/inert prevents focus and native input. Guard submitted forms and
 // queued actions too, including keyboard activation during a disconnect.
 function guardLockedControls(event) {
-  if (!chromeLocked() || !event.target.closest?.('#import-heading,#key-panel,#draw-conditions,#draw-review,#award-page')) return;
+  if (awardExportBusy && event.target.closest?.('#award-cancel')) return;
+  if ((!chromeLocked() && !awardExportBusy) || !event.target.closest?.('#import-heading,#key-panel,#draw-conditions,#draw-review,#award-page')) return;
   event.preventDefault();
   event.stopImmediatePropagation();
 }
@@ -110,12 +117,108 @@ function qualified(activity) {
     if (requiresPhrase && !(keywordMatch === 'all'
       ? keywords.every(keyword=>comment.text.includes(keyword))
       : keywords.some(keyword=>comment.text.includes(keyword)))) continue;
+    // A group and the common criteria must match the same comment. Apply
+    // this before account dedup, so a later qualifying comment still counts.
+    if (activity.groupKeyword && !comment.text.includes(activity.groupKeyword)) continue;
     const tagCount = tagTotal(comment);
     if (tagCount < minimum) continue;
     if (!byComment) seenAccounts.add(comment.account);
     entries.push({...comment, tagCount, importNumber:index + 1});
   }
   return entries;
+}
+
+// Match one account to one slot across all groups. An augmenting path may
+// move an earlier assignment, avoiding a short group when a full draw exists.
+// The deterministic preflight and random draw use the same feasibility rule.
+function allocateGroupSlots(groups, pools, randomize = false) {
+  let slots = groups.flatMap((group,index)=>Array.from({length:group.quantity},()=>({group:index})));
+  const candidates = randomize ? pools.map(rows=>shuffled(rows)) : pools;
+  if (randomize) slots=shuffled(slots);
+  const owners=new Map(), assigned=groups.map(()=>new Map());
+  function fill(group,seenGroups,seenAccounts) {
+    seenGroups.add(group);
+    for (const row of candidates[group]) {
+      if (seenAccounts.has(row.account)) continue;
+      seenAccounts.add(row.account);
+      const previous=owners.get(row.account);
+      if (previous!==undefined) {
+        if (seenGroups.has(previous) || !fill(previous,seenGroups,seenAccounts)) continue;
+        assigned[previous].delete(row.account);
+      }
+      owners.set(row.account,group);
+      assigned[group].set(row.account,row);
+      return true;
+    }
+    return false;
+  }
+  for (const slot of slots) if (!fill(slot.group,new Set(),new Set())) return null;
+  return assigned.map(rows=>[...rows.values()]);
+}
+
+function groupPlan(activity) {
+  const draft=activity.groups;
+  const fail=error=>({error,groups:[],pools:[],entries:[],want:0});
+  if (!Array.isArray(draft) || draft.length<1 || draft.length>10) return fail('請設定 1 到 10 組抽獎。');
+  const groups=[], ids=new Set(), names=new Set();
+  for (const [index,item] of draft.entries()) {
+    const name=typeof item.name==='string'?item.name.trim():'';
+    const keyword=typeof item.keyword==='string'?item.keyword.trim():'';
+    const prizeName=typeof item.prizeName==='string'?item.prizeName.trim():'';
+    const quantity=Number(item.quantity);
+    if (typeof item.id!=='string' || !/^group-[1-9]\d{0,5}$/.test(item.id) || ids.has(item.id)) return fail('組別識別資料有誤，請重新設定分組。');
+    if (!name || name.length>32) return fail('第 '+(index+1)+' 組請填入 1 到 32 字的組別名稱。');
+    if (names.has(name)) return fail('組別名稱不可重複。');
+    if (!keyword || keyword.length>160) return fail('「'+name+'」請填入 1 到 160 字的包含關鍵字。');
+    if (!Number.isInteger(quantity) || quantity<1 || quantity>1000) return fail('「'+name+'」名額須為 1 到 1000 的整數。');
+    if (prizeName.length>80) return fail('「'+name+'」獎項名稱最多 80 字。');
+    ids.add(item.id);names.add(name);
+    groups.push({id:item.id,name,keyword,quantity,prizeName});
+  }
+  const want=groups.reduce((sum,group)=>sum+group.quantity,0);
+  if (want>1000) return fail('全部組別的總得獎名額最多 1000 位。');
+  const pools=groups.map(group=>qualified({...activity,entryMode:'account',groupKeyword:group.keyword}));
+  const union=new Map();
+  for (const pool of pools) for (const row of pool) if (!union.has(row.account)) union.set(row.account,row);
+  const plan={groups,pools,entries:[...union.values()],want,error:''};
+  const short=groups.findIndex((group,index)=>pools[index].length<group.quantity);
+  if (short>=0) plan.error='「'+groups[short].name+'」只有 '+pools[short].length+' 個符合條件的帳號，少於 '+groups[short].quantity+' 個名額。';
+  else if (!allocateGroupSlots(groups,pools)) plan.error='跨組帳號重複後，無法填滿全部名額。請減少各組名額或調整條件。';
+  return plan;
+}
+
+function renderGroups(activity,disabled,plan) {
+  const holder=$('group-rows'), key=platform+':'+activity.groups.map(group=>group.id).join(',');
+  if (holder.dataset.key!==key) {
+    holder.dataset.key=key;
+    holder.replaceChildren();
+    for (const [index,group] of activity.groups.entries()) {
+      const fieldset=document.createElement('fieldset');fieldset.dataset.group=group.id;
+      const legend=document.createElement('legend');legend.textContent='第 '+(index+1)+' 組';fieldset.append(legend);
+      for (const [field,label,max] of [['name','組別名稱',32],['keyword','包含關鍵字',160],['quantity','名額',1000],['prizeName','獎項名稱（選填）',80]]) {
+        const wrap=document.createElement('label'),input=document.createElement('input');
+        wrap.append(label);input.dataset.field=field;input.setAttribute('aria-label','第 '+(index+1)+' 組'+label);
+        input.value=group[field];input.autocomplete='off';
+        if (field==='quantity') {input.type='number';input.min='1';input.max='1000';input.step='1';}
+        else input.maxLength=max;
+        wrap.append(input);fieldset.append(wrap);
+      }
+      const footer=document.createElement('div');footer.className='group-footer';
+      const count=document.createElement('span');count.className='sub';count.dataset.count='';footer.append(count);
+      const remove=document.createElement('button');remove.type='button';remove.dataset.remove=group.id;remove.textContent='刪除此組';remove.className='mini';footer.append(remove);
+      fieldset.append(footer);holder.append(fieldset);
+    }
+  }
+  for (const [index,fieldset] of [...holder.children].entries()) {
+    const group=activity.groups[index];
+    for (const input of fieldset.querySelectorAll('input')) {
+      input.disabled=disabled;
+      if (document.activeElement!==input) input.value=group[input.dataset.field];
+    }
+    fieldset.querySelector('button').disabled=disabled || activity.groups.length===1;
+    fieldset.querySelector('[data-count]').textContent=plan?.pools[index] ? '符合 '+plan.pools[index].length+' 個帳號' : '';
+  }
+  $('group-add').disabled=disabled || activity.groups.length>=10;
 }
 
 function randomBelow(limit) {
@@ -248,11 +351,13 @@ function nameSource(row) {
 
 async function paintPortrait(label) {
   const target=portraitLabels.get(label);
-  if (!target || target.source!==active().source || target.loading || label.querySelector('canvas.portrait')) return;
+  if (!target || target.source!==active().source || label.querySelector('canvas.portrait')) return;
+  if (target.loading) return target.paint;
   const data=portraitBooks.get(target.source)?.get(target.account);
   if (!data) return;
   // Render the local JPEG bytes without URLs, including in hosts with img-src 'none'.
   target.loading=true;
+  target.paint=(async()=>{
   let bitmap;
   try {
     const bytes=Uint8Array.from(atob(data.slice(data.indexOf(',')+1)),c=>c.charCodeAt(0));
@@ -273,6 +378,12 @@ async function paintPortrait(label) {
     bitmap?.close();
     target.loading=false;
   }
+  })();
+  return target.paint;
+}
+
+async function awaitAwardPortraits() {
+  await Promise.all([...$('award-list').querySelectorAll('.portrait-target')].map(paintPortrait));
 }
 
 function showPortrait(label,row,badge=false) {
@@ -344,14 +455,18 @@ function needsReview(activity) {
 
 function drawBlocker(activity, eligible, want, invalidMentions) {
   if (chromeLocked()) return '請先確認 Chrome 擴充功能已連線。';
-  if (busy) return '請等目前的載入作業完成。';
+  if (isDrawBusy()) return '請等目前的載入或匯出作業完成。';
   if (activity.draw) return needsReview(activity) ? '候選順序已固定。' : '抽獎已完成。';
   if (!activity.comments.length) return '請先匯入貼文留言。';
   if (invalidMentions) return '請修正最少標註人數。';
   if (activity.commentMode === 'exact') {
     if (!activeKeywords(activity).length) return '請至少輸入 1 組包含關鍵字。';
     if (!['any','all'].includes(activity.keywordMatch || 'any')) return '請選擇有效的關鍵字組合。';
-    if (!eligible) return '目前沒有符合條件的留言。請確認留言符合選擇的關鍵字組合，並核對其他抽獎條件。';
+    if (!eligible && !grouped(activity)) return '目前沒有符合條件的留言。請確認留言符合選擇的關鍵字組合，並核對其他抽獎條件。';
+  }
+  if (grouped(activity)) {
+    if (needsReview(activity)) return '分組抽獎目前須將按讚、分享設為不限；需要人工核對時請使用一般抽獎。';
+    return groupPlan(activity).error;
   }
   if (!eligible) return '目前沒有可抽選的留言，請核對抽獎條件。';
   if (!Number.isInteger(want) || want < 1 || want > 1000) return '請填入 1 到 1000 的整數作為得獎名額。';
@@ -380,11 +495,11 @@ function renderMethod() {
   $('free-panel').hidden = !free;
   $('key-panel').hidden = free;
   $('key-panel').inert = free;
-  $('method-free').disabled = $('method-key').disabled = busy || loginBusy;
+  $('method-free').disabled = $('method-key').disabled = isDrawBusy() || loginBusy;
 }
 
 function selectMethod(method) {
-  if (busy || loginBusy || method === methods[platform]) return;
+  if (isDrawBusy() || loginBusy || method === methods[platform]) return;
   methods[platform] = method;
   say('');
   render();
@@ -397,10 +512,12 @@ function render() {
   const activity = active();
   const draw = activity.draw;
   const manual = needsReview(activity);
-  const entries = draw?.rows ?? qualified(activity);
+  const groupMode=grouped(activity);
+  const plan=groupMode && !draw ? groupPlan(activity) : null;
+  const entries = draw?.rows ?? (groupMode ? plan.entries : qualified(activity));
   const eligible = entries.length;
-  const byComment = activity.entryMode === 'comment';
-  const want = Number(activity.quantity);
+  const byComment = !groupMode && activity.entryMode === 'comment';
+  const want = groupMode ? (draw?.want ?? plan.want) : Number(activity.quantity);
   const invalidMentions = minimumMentions(activity) === null;
   const unknown = activity.comments.filter(row => !row.account).length;
   const excludedPage = activity.comments.filter(row => row.byPage).length;
@@ -409,7 +526,11 @@ function render() {
   $('ig').setAttribute('aria-pressed', String(platform === 'ig'));
   $('phrase-rule').hidden = activity.commentMode !== 'exact';
   $('keyword-match').value = activity.keywordMatch || 'any';
-  $('fb-entry-rule').hidden = platform !== 'fb';
+  $('draw-mode').value=activity.drawMode || 'single';
+  $('group-rules').hidden=!groupMode;
+  $('quantity').hidden=$('single-quantity-label').hidden=groupMode;
+  $('fb-entry-rule').hidden = platform !== 'fb' || groupMode;
+  renderGroups(activity,locked || isDrawBusy() || Boolean(draw),plan);
   $('entry-mode').value = activity.entryMode;
   $('entry-help').textContent = byComment
     ? '符合條件的留言各算一次，沒有帳號 ID 也可參加。同一人留言多次會有多次機會。'
@@ -421,7 +542,7 @@ function render() {
   for (const field of checks) {
     const input = $('require-' + field);
     input.checked = activity[field];
-    input.disabled = locked || busy || Boolean(draw);
+    input.disabled = locked || isDrawBusy() || Boolean(draw);
   }
   $('mention-minimum').setAttribute('aria-invalid', String(invalidMentions));
   $('mention-help').textContent = invalidMentions
@@ -463,13 +584,13 @@ function render() {
   $('chrome-import').hidden = !chromeMode();
   $('chrome-start').hidden = receiving || Boolean(avatarTransfer) || (locked && chromeCheck !== 'error');
   for (const id of ['chrome-start','chrome-setup-start']) {
-    $(id).disabled = busy || Boolean(draw) || !chromeMode();
+    $(id).disabled = isDrawBusy() || Boolean(draw) || !chromeMode();
   }
-  for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','phrase','phrase-2','phrase-3','keyword-match','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
-    $(id).disabled = busy || (locked && id !== 'fb' && id !== 'ig') ||
+  for (const id of ['fb','ig','token','load','demo','post','import','post-id','import-id','comment-mode','entry-mode','draw-mode','phrase','phrase-2','phrase-3','keyword-match','mention-minimum','quantity','post-url','import-url','meta-asset','meta-load','meta-cancel','meta-app-id','meta-config-id','meta-app-secret']) {
+    $(id).disabled = isDrawBusy() || (locked && id !== 'fb' && id !== 'ig') ||
       (Boolean(draw) && !['fb','ig','post-url','import-url'].includes(id));
   }
-  const editingLogin = locked || busy || Boolean(draw) || loginBusy || ['waiting','connecting'].includes(loginStatus);
+  const editingLogin = locked || isDrawBusy() || Boolean(draw) || loginBusy || ['waiting','connecting'].includes(loginStatus);
   if (loginBusy) $('fb').disabled = $('ig').disabled = $('meta-cancel').disabled = true;
   for (const id of ['meta-connect','meta-save','meta-clear','meta-app-id','meta-config-id','meta-app-secret']) {
     $(id).disabled = editingLogin;
@@ -479,11 +600,12 @@ function render() {
   $('import').disabled ||= !$('post').value;
   $('meta-setup-label').textContent = loginConfigured ? '管理本機授權設定' : '首次設定（應用程式金鑰）';
   const blocked = drawBlocker(activity, eligible, want, invalidMentions);
-  $('draw').textContent = manual ? '抽出候選人' : '正式抽獎';
+  $('draw').textContent = groupMode ? '一次抽出全部組別' : manual ? '抽出候選人' : '正式抽獎';
   $('draw').disabled = Boolean(blocked);
   $('draw-help').textContent = blocked;
   $('selection').hidden = activity.posts.length === 0;
   $('review-actions').hidden = locked || !draw;
+  $('reset').disabled=isDrawBusy();
   $('undo').hidden = !manual;
   $('undo').disabled = !manual || !draw || !entries.some(row => row.status !== 'pending');
   $('export').textContent = manual ? '匯出候選與核對結果' : '匯出抽獎結果';
@@ -508,6 +630,9 @@ function render() {
   $('winner-section').hidden = !winners;
   for (const row of confirmed) {
     const item = document.createElement('li');
+    if (row.groupName) {
+      const label=document.createElement('strong');label.className='group-label';label.textContent=row.groupName;item.append(label);
+    }
     addPerson(item, row);
     addCommentLink(item, row);
     $('winner-list').append(item);
@@ -515,7 +640,10 @@ function render() {
   const pending = entries.findIndex(row => row.status === 'pending');
   const complete = draw && winners === draw.want;
   const current = manual && draw && !complete && pending >= 0 ? draw.rows[pending] : null;
-  $('review-summary').textContent = preview ? '依匯入順序列出符合條件的留言，抽獎時才會隨機排序。' :
+  $('review-summary').textContent = preview ? groupMode
+    ? '列出各組符合條件的帳號；同一帳號跨組最多中獎一次，正式抽獎時一併分配名額。'
+    : '依匯入順序列出符合條件的留言，抽獎時才會隨機排序。' : draw.mode==='groups'
+    ? draw.groups.map(group=>group.name+' '+group.rows.length+' 位').join(' · ')+'；跨組得獎帳號不重複。' :
     '已確認 ' + winners + '／' + draw.want + ' 位得獎者 · ' +
     (complete ? '名額已滿' : current ? '請開啟活動貼文，核對下列候選人。' : '候選人已全部核對，剩餘名額從缺。');
   $('candidate').hidden = !current;
@@ -549,6 +677,7 @@ function render() {
     }
     const cell = tr.insertCell();
     cell.textContent = preview ? '可抽選' : statusLabel(row, complete, i === pending);
+    if (row.groupName) cell.append(' · '+row.groupName);
     cell.className = row.status === 'pass' ? 'win' : row.status === 'fail' ? 'fail' : '';
   }
 }
@@ -572,7 +701,7 @@ function refreshPosts() {
 }
 
 function selectPlatform(next) {
-  if (platform === next) return;
+  if (platform === next || isDrawBusy()) return;
   stopReceiver();
   platform = next;
   chromeCheck=active().source?.chrome ? 'received' : 'checking';
@@ -598,7 +727,7 @@ function selectPlatform(next) {
 }
 
 async function api(action, input = {}) {
-  if (chromeMode()) return;
+  if (chromeMode() || awardExportBusy) return;
   const activity = active();
   const assetId = activity.assetId;
   const token = $('token').value.trim() || (!assetId && tokens.get(platform));
@@ -769,7 +898,7 @@ async function disconnectMeta(clear = false) {
 
 function importUrl(event) {
   event.preventDefault();
-  if (chromeMode()) return;
+  if (chromeMode() || awardExportBusy) return;
   const value = $('post-url').value.trim();
   let url;
   try { url = new URL(value); } catch { return say('請輸入完整的貼文網址。', true); }
@@ -873,7 +1002,7 @@ function pairedText(original, match) {
 
 function useChromePost(data) {
   const activity = active();
-  if (!chromeMode() || activity.draw) throw new Error('請先切回免金鑰並清除抽獎結果。');
+  if (awardExportBusy || !chromeMode() || activity.draw) throw new Error('請先完成圖片匯出，並切回免金鑰清除抽獎結果。');
   const incoming = chromeRoster(data);
   let comments = incoming.comments;
   let paired = false;
@@ -932,7 +1061,7 @@ function showProbe(text, connected = false) {
   $('chrome-probe').classList.toggle('connected', connected);
 }
 function canReceive() {
-  return drawTabActive && chromeMode() && !active().draw && !busy;
+  return drawTabActive && chromeMode() && !active().draw && !isDrawBusy();
 }
 function syncReceiver() {
   if (!chromeMode() || !drawTabActive) chromeCheck = active().source?.chrome ? 'received' : 'checking';
@@ -1106,7 +1235,7 @@ window.addEventListener('pagehide', () => {
 });
 
 function loadDemo() {
-  if (chromeLocked() || active().draw || busy) return;
+  if (chromeLocked() || active().draw || isDrawBusy()) return;
   stopReceiver();
   const activity = active();
   const simulated = platform === 'ig'
@@ -1127,8 +1256,16 @@ function loadDemo() {
 // Render only confirmed winners. Keep the roster, its links and controls off the award sheet.
 const awardSize = 20;
 let awardPage = 0, previousScroll = 0, awardLayoutFrame = 0;
+let awardExportBusy = false, awardExportCancel = false, awardGroupId = '';
 const awardSection = $('award-page');
-const awardNames = () => active().draw?.rows.filter(row => row.status === 'pass') || [];
+const awardGroups = () => active().draw?.mode === 'groups' ? active().draw.groups : [];
+const currentAwardGroup = () => awardGroups().find(group => group.id === awardGroupId) || awardGroups()[0];
+const awardNames = () => (currentAwardGroup()?.rows || active().draw?.rows || []).filter(row => row.status === 'pass');
+function awardFields() {
+  const group = currentAwardGroup();
+  $('award-event').value = group ? (group.awardTitle ?? group.name + ' 中獎名單') : (active().awardTitle ?? '中獎名單');
+  $('award-prize-input').value = (group || active()).prizeName || '';
+}
 const initial = name => {
   const text = name.trim().replace(/^@/,'');
   if (typeof Intl.Segmenter === 'function') {
@@ -1138,12 +1275,13 @@ const initial = name => {
 };
 function updateAwardTitle() {
   const title = $('award-title');
-  title.textContent = active().awardTitle?.trim() || '中獎名單';
+  const group = currentAwardGroup();
+  title.textContent = group ? (group.awardTitle?.trim() || group.name + ' 中獎名單') : (active().awardTitle?.trim() || '中獎名單');
   title.classList.toggle('long', Array.from(title.textContent).length > 12);
 }
 function updateAwardPrize() {
   const prize=$('award-prize');
-  prize.textContent=(active().prizeName || '').trim();
+  prize.textContent=((currentAwardGroup() || active()).prizeName || '').trim();
   prize.hidden=!prize.textContent;
   scheduleAwardLayout();
 }
@@ -1160,7 +1298,8 @@ function fitAwardLayout() {
   const set=(name,value)=>awardSection.style.setProperty(name,value);
   const compact=innerWidth<=600,outerPadding=compact?12:24,sectionGap=compact?10:14;
   const tools=$('award-tools');
-  const toolsHeight=tools.hidden?0:tools.getBoundingClientRect().height+sectionGap;
+  const toolsHeight=(tools.hidden?0:tools.getBoundingClientRect().height+sectionGap)+
+    ($('award-progress').hidden?0:$('award-progress').getBoundingClientRect().height+sectionGap);
   const cardHeight=Math.max(220,Math.min(720,innerHeight-outerPadding*2-toolsHeight));
   const scale=Math.min(1,Math.max(.55,cardHeight/720)),hero=count<=3;
   awardSection.dataset.hero=String(hero);
@@ -1257,11 +1396,16 @@ function cleanAward(clean) {
   else $('award-clean').focus({preventScroll:true});
 }
 $('show-winners').onclick = () => {
-  if (chromeLocked() || !awardNames().length) return;
+  if (awardExportBusy || chromeLocked() || !awardNames().length) return;
   previousScroll = window.scrollY;
   awardPage = 0;
-  $('award-event').value = active().awardTitle ?? '中獎名單';
-  $('award-prize-input').value = active().prizeName || '';
+  awardGroupId = awardGroups()[0]?.id || '';
+  $('award-group-label').hidden = !awardGroups().length;
+  $('award-group').replaceChildren(...awardGroups().map(group => new Option(group.name,group.id)));
+  $('award-group').value = awardGroupId;
+  $('award-export').textContent = awardGroups().length ? '匯出全部組別圖片' : '匯出中獎圖片';
+  $('award-export-status').textContent = '';
+  awardFields();
   drawAwardPage();
   document.querySelector('main').hidden = true;
   awardSection.hidden = false;
@@ -1270,33 +1414,38 @@ $('show-winners').onclick = () => {
   $('award-clean').focus({preventScroll:true});
 };
 $('award-close').onclick = () => {
+  if (awardExportBusy) return;
   awardSection.hidden = true;
   document.querySelector('main').hidden = false;
   $('show-winners').focus({preventScroll:true});
   window.scrollTo(0,previousScroll);
 };
 $('award-event').oninput = event => {
-  active().awardTitle = event.target.value;
+  if (awardExportBusy) return;
+  (currentAwardGroup() || active()).awardTitle = event.target.value;
   updateAwardTitle();
   scheduleAwardLayout();
 };
 $('award-prize-input').oninput = event => {
-  active().prizeName = event.target.value;
+  if (awardExportBusy) return;
+  (currentAwardGroup() || active()).prizeName = event.target.value;
   updateAwardPrize();
 };
-$('award-prev').onclick = () => { awardPage--; drawAwardPage(); };
-$('award-next').onclick = () => { awardPage++; drawAwardPage(); };
-$('award-clean').onclick = () => cleanAward(true);
+$('award-group').onchange = event => { if (awardExportBusy) return; awardGroupId=event.target.value; awardPage=0; awardFields(); drawAwardPage(); };
+$('award-prev').onclick = () => { if (!awardExportBusy) { awardPage--; drawAwardPage(); } };
+$('award-next').onclick = () => { if (!awardExportBusy) { awardPage++; drawAwardPage(); } };
+$('award-clean').onclick = () => { if (!awardExportBusy) cleanAward(true); };
 awardSection.addEventListener('click',event => {
+  if (awardExportBusy) return;
   if ($('award-tools').hidden && !$('award-tools').contains(event.target)) cleanAward(false);
 });
 window.addEventListener('keydown',event => {
-  if (chromeLocked() || awardSection.hidden || event.isComposing) return;
+  if (awardExportBusy || chromeLocked() || awardSection.hidden || event.isComposing) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     if ($('award-tools').hidden) cleanAward(false);
     else $('award-close').click();
-  } else if (event.target !== $('award-event') && event.target !== $('award-prize-input') && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+  } else if (!event.target.matches('input,select') && ['ArrowLeft','ArrowRight'].includes(event.key)) {
     event.preventDefault();
     awardPage += event.key === 'ArrowLeft' ? -1 : 1;
     drawAwardPage();
@@ -1306,6 +1455,94 @@ window.addEventListener('keydown',event => {
 window.addEventListener('resize',scheduleAwardLayout);
 document.fonts.ready.then(scheduleAwardLayout);
 new ResizeObserver(scheduleAwardLayout).observe($('award-tools'));
+
+// Export existing winners only. It never invokes the draw or its randomizer.
+const awardPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+async function awardRequest(action, data) {
+  const response = await fetch('/award/' + action,{method:'POST',headers:{'Content-Type':'application/json','X-Draw-Meta':'1'},body:JSON.stringify(data)});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '無法匯出中獎圖片。');
+  return result;
+}
+async function awardParentLock(locked) {
+  if (parent === window) return '';
+  const nonce = crypto.randomUUID();
+  await new Promise((resolve,reject) => {
+    const done = event => {
+      if (event.origin !== 'https://camp168-qr.local' || event.source !== parent || event.data?.type !== 'camp168:award-export-locked' || event.data.nonce !== nonce) return;
+      clearTimeout(timer);removeEventListener('message',done);resolve();
+    };
+    const timer = setTimeout(() => { removeEventListener('message',done);reject(new Error('無法鎖定匯出畫面，請稍候重試。')); },3000);
+    addEventListener('message',done);
+    parent.postMessage({type:'camp168:award-export-lock',locked,nonce},'https://camp168-qr.local');
+  });
+  return nonce;
+}
+$('award-cancel').onclick = () => { awardExportCancel=true; $('award-progress-label').textContent='正在取消，請稍候…'; $('award-cancel').disabled=true; };
+$('award-export').onclick = async () => {
+  if (busy || awardExportBusy || chromeLocked() || !awardNames().length) return;
+  if (avatarTransfer?.source === active().source) {
+    $('award-export-status').textContent='正在接收頭像，完成後即可匯出圖片。';
+    return;
+  }
+  const saved={group:awardGroupId,page:awardPage,clean:awardSection.classList.contains('clean')};
+  const activity=active(),draw=activity.draw;
+  const checkCurrent=()=>{ if(active()!==activity || active().draw!==draw)throw new Error('名單已改變，請重新開啟中獎頁面後匯出。'); };
+  const pages=[];
+  for (const group of awardGroups().length ? awardGroups() : [null]) {
+    const names=(group?.rows || active().draw.rows).filter(row => row.status==='pass');
+    for (let page=0;page<Math.ceil(names.length/awardSize);page++) pages.push({group:group?.id || '',page,name:(group?.name || active().awardTitle || '中獎名單') + (names.length>awardSize?' 第'+(page+1)+'頁':'')});
+  }
+  if (!pages.length || pages.length>60) return;
+  awardExportBusy=true;awardExportCancel=false;
+  render();
+  awardSection.setAttribute('aria-busy','true');
+  $('award-progress').hidden=false;$('award-cancel').disabled=false;
+  $('award-progress-label').textContent='請選擇圖片儲存位置…';
+  $('award-progress-meter').max=pages.length;$('award-progress-meter').value=0;
+  $('award-export-status').textContent='';
+  let session='',committed=false;
+  try {
+    const lock=await awardParentLock(true);
+    const begun=await awardRequest('begin',{pages:pages.map(item=>item.name),lock});
+    if (begun.cancelled) return;
+    session=begun.session;
+    checkCurrent();
+    cleanAward(true);
+    for (let index=0;index<pages.length;index++) {
+      if (awardExportCancel) throw new DOMException('已取消匯出。','AbortError');
+      checkCurrent();
+      awardGroupId=pages[index].group;awardPage=pages[index].page;
+      drawAwardPage();
+      $('award-progress-label').textContent='正在匯出 '+(index+1)+' / '+pages.length+' 張圖片';
+      $('award-progress-meter').value=index;
+      await awaitAwardPortraits();await document.fonts.ready;await awardPaint();
+      const bounds=$('award-card').getBoundingClientRect();
+      await awardRequest('capture',{session,index,rect:{left:bounds.left,top:bounds.top,right:bounds.right,bottom:bounds.bottom,width:bounds.width,height:bounds.height,viewportWidth:innerWidth,viewportHeight:innerHeight}});
+      checkCurrent();
+      $('award-progress-meter').value=index+1;
+      await awardPaint();
+    }
+    if (awardExportCancel) throw new DOMException('已取消匯出。','AbortError');
+    const result=await awardRequest('finish',{session,commit:true});
+    committed=true;
+    $('award-export-status').textContent='已儲存 '+result.count+' 張圖片至「'+result.folderName+'」。';
+  } catch (error) {
+    $('award-export-status').textContent=error.name==='AbortError'?'已取消匯出，抽獎結果已保留。':error.message;
+  } finally {
+    if (session && !committed) {
+      try { await awardRequest('finish',{session,commit:false}); }
+      catch { $('award-export-status').textContent+=' 暫存圖片將在畫面更新時清理。'; }
+    }
+    try { await awardParentLock(false); } catch { /* Parent also restores on frame unload. */ }
+    awardGroupId=saved.group;awardPage=saved.page;
+    $('award-group').value=awardGroupId;awardFields();
+    $('award-progress').hidden=true;
+    awardSection.removeAttribute('aria-busy');
+    awardExportBusy=false;
+    cleanAward(saved.clean);drawAwardPage();render();
+  }
+};
 
 const checks = ['like','share'];
 function reviewControls(activity, candidate) {
@@ -1327,7 +1564,7 @@ function reviewControls(activity, candidate) {
 }
 for (const field of checks) {
   $('require-' + field).onchange = event => {
-    if (!active().draw) active()[field] = event.target.checked;
+    if (!chromeLocked() && !isDrawBusy() && !active().draw) active()[field] = event.target.checked;
     render();
   };
   $('review-' + field).onchange = event => {
@@ -1358,10 +1595,11 @@ function verdict(status) {
 function resultsCsv() {
   const {draw, source} = active();
   const includeProfiles = source?.chrome === true;
-  const entries = draw?.rows ?? qualified(active());
+  const entries = draw?.rows ?? (grouped(active()) ? groupPlan(active()).entries : qualified(active()));
   const complete = draw && entries.filter(row => row.status === 'pass').length === draw.want;
   const pending = entries.findIndex(row => row.status === 'pending');
   const rows = [['平台','活動貼文','順序',platform === 'fb' ? '姓名' : '帳號','符合條件的留言','核對結果']];
+  if (draw?.mode==='groups') rows[0].push('組別','獎項名稱');
   if (platform === 'fb') rows[0].push('姓名來源','匯入序號','原留言連結','連結來源');
   else if (includeProfiles) rows[0].push('原留言連結');
   if (includeProfiles) rows[0].push('個人檔案網址');
@@ -1369,6 +1607,7 @@ function resultsCsv() {
   for (const [i, row] of entries.entries()) {
     const name = platform === 'fb' ? row.name || '' : displayName(row);
     const fields = [labels[platform], source.link || source.title, i + 1, name, row.text, draw ? statusLabel(row, complete, i === pending) : '尚未抽獎'];
+    if (draw?.mode==='groups') fields.push(row.groupName,draw.groups.find(group=>group.id===row.groupId)?.prizeName || '');
     if (platform === 'fb') fields.push(nameSource(row), row.importNumber, originalLink(row), linkSource(row));
     else if (includeProfiles) fields.push(originalLink(row));
     if (includeProfiles) fields.push(authorProfileLink(row));
@@ -1423,26 +1662,63 @@ $('post').onchange = () => {
 };
 $('import-id').onclick = () => api('comments', {id:$('post-id').value.trim()});
 
-$('comment-mode').onchange = event => { active().commentMode = event.target.value; render(); };
-$('entry-mode').onchange = event => { active().entryMode = event.target.value; render(); };
+$('comment-mode').onchange = event => { if(chromeLocked() || isDrawBusy() || active().draw)return; active().commentMode = event.target.value; render(); };
+$('entry-mode').onchange = event => { if(chromeLocked() || isDrawBusy() || active().draw)return; active().entryMode = event.target.value; render(); };
+$('draw-mode').onchange = event => {
+  if (chromeLocked() || isDrawBusy() || active().draw) return;
+  active().drawMode=event.target.value==='groups'?'groups':'single';active().page=0;render();
+};
+$('group-rows').oninput=event=>{
+  if (chromeLocked() || isDrawBusy() || active().draw || !grouped(active())) return;
+  const id=event.target.closest('[data-group]')?.dataset.group;
+  const field=event.target.dataset.field;
+  const group=active().groups.find(item=>item.id===id);
+  if (!group || !['name','keyword','quantity','prizeName'].includes(field)) return;
+  group[field]=event.target.value;active().page=0;render();
+};
+$('group-rows').onclick=event=>{
+  if (chromeLocked() || isDrawBusy() || active().draw || !grouped(active()) || active().groups.length<=1) return;
+  const id=event.target.closest('[data-remove]')?.dataset.remove;
+  if (!id) return;
+  active().groups=active().groups.filter(group=>group.id!==id);active().page=0;render();
+};
+$('group-add').onclick=()=>{
+  if (chromeLocked() || isDrawBusy() || active().draw || !grouped(active()) || active().groups.length>=10) return;
+  let number=1;while(active().groups.some(group=>group.id==='group-'+number))number++;
+  active().groups.push({id:'group-'+number,name:'',keyword:'',quantity:'10',prizeName:''});active().page=0;render();
+  $('group-rows').lastElementChild.querySelector('input').focus();
+};
 for (const [id,field] of [['phrase','phrase'],['phrase-2','phrase2'],['phrase-3','phrase3']]) {
   $(id).oninput = event => {
-    if (chromeLocked() || busy || active().draw) return;
+    if (chromeLocked() || isDrawBusy() || active().draw) return;
     active()[field] = event.target.value;
     render();
   };
 }
 $('keyword-match').onchange = event => {
-  if (chromeLocked() || busy || active().draw) return;
+  if (chromeLocked() || isDrawBusy() || active().draw) return;
   active().keywordMatch = event.target.value;
   render();
 };
-$('mention-minimum').oninput = event => { active().mentionMinimum = event.target.value; render(); };
-$('quantity').oninput = event => { active().quantity = event.target.value; render(); };
+$('mention-minimum').oninput = event => { if(chromeLocked() || isDrawBusy() || active().draw)return; active().mentionMinimum = event.target.value; render(); };
+$('quantity').oninput = event => { if(chromeLocked() || isDrawBusy() || active().draw)return; active().quantity = event.target.value; render(); };
 $('draw').onclick = () => {
-  if (chromeLocked() || $('draw').disabled) return;
-  if (!avatarTransfer) stopReceiver();
+  if (chromeLocked() || isDrawBusy() || $('draw').disabled || active().draw) return;
   const activity = active();
+  if (grouped(activity)) {
+    // Complete preflight before consuming randomness or touching draw state.
+    const plan=groupPlan(activity);
+    const block=drawBlocker(activity,plan.entries.length,plan.want,minimumMentions(activity)===null);
+    if (block) {say(block,true);render();return;}
+    const allocated=allocateGroupSlots(plan.groups,plan.pools,true);
+    if (!allocated) {say('無法填滿全部組別，已保留原名單且未建立抽獎結果。',true);render();return;}
+    const groups=plan.groups.map((group,index)=>({...group,rows:allocated[index].map(row=>({...row,status:'pass',groupId:group.id,groupName:group.name}))}));
+    const rows=groups.flatMap(group=>group.rows);
+    if (!avatarTransfer) stopReceiver();
+    activity.draw={mode:'groups',groups,rows,want:plan.want,fromChromeView:chromeMode()};
+    activity.page=0;render();$('show-winners').focus();return;
+  }
+  if (!avatarTransfer) stopReceiver();
   const rows = shuffled(qualified(activity));
   const want = Number(activity.quantity);
   if (!needsReview(activity)) {
@@ -1470,6 +1746,7 @@ $('save-report').onclick = () => {
   if (report) downloadText('FB-姓名匯入檢查.txt', report, 'text/plain');
 };
 $('reset').onclick = () => {
+  if(chromeLocked() || isDrawBusy() || !active().draw)return;
   if (!confirm('清除本次抽獎結果與順序？匯入的留言會保留。')) return;
   active().draw = null;
   active().page = 0;

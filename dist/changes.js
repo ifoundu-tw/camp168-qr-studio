@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-20T08:22:49.079Z');
+  const publishedAt = Date.parse('2026-12-20T10:00:00.000Z');
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '抽獎支援三組關鍵字、獎項名稱及20人自動排版，修正回覆筆數核對。'
+    '新增分組抽獎、跨組不重複中獎，可一次匯出各組成果圖。'
   ];
 
   const version = globalThis.camp168AppVersion;

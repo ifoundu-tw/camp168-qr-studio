@@ -75,6 +75,12 @@
 <p id="source" class="sub" hidden></p><p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
 </section>
 <section id="draw-conditions" class="card" hidden inert><h2>抽獎條件</h2>
+<label for="draw-mode">抽獎方式</label><select id="draw-mode"><option value="single">一般抽獎</option><option value="groups">分組抽獎</option></select>
+<div id="group-rules" hidden>
+<p class="sub">依各組關鍵字各抽一份名單，下方留言條件共同適用。同一帳號跨組最多中獎一次。</p>
+<div id="group-rows"></div>
+<div class="actions"><button type="button" id="group-add" class="mini">新增組別</button></div>
+</div>
 <label for="comment-mode">留言條件</label>
 <select id="comment-mode"><option value="exact">包含關鍵字</option><option value="any" selected>有留言即可</option></select>
 <div id="phrase-rule">
@@ -100,7 +106,7 @@
 <input id="mention-minimum" inputmode="numeric" autocomplete="off" placeholder="留空或填 0 即不限" value="" aria-describedby="mention-help">
 <p id="mention-help" class="sub">計算同一則留言中不同的 @帳號。重複標註只算一次。</p>
 </div>
-<label for="quantity">得獎名額</label><input id="quantity" type="number" min="1" max="1000" step="1" value="1">
+<label for="quantity" id="single-quantity-label">得獎名額</label><input id="quantity" type="number" min="1" max="1000" step="1" value="1">
 <div class="metrics"><div class="metric"><strong id="count">0</strong><span class="sub">匯入留言</span></div><div class="metric"><strong id="eligible">0</strong><span id="eligible-label" class="sub">符合留言條件</span></div><div class="metric"><strong id="unknown">0</strong><span class="sub">無法辨識帳號</span></div></div>
 <p id="excluded-page" class="sub" hidden></p>
 <p id="name-help" class="name-note" role="status" hidden></p>
@@ -176,13 +182,17 @@
     <div id="award-page-number" hidden></div>
   </article>
   <div id="award-tools">
+    <label id="award-group-label" for="award-group" hidden>組別<select id="award-group"></select></label>
     <label for="award-event">活動標題<input id="award-event" type="text" value="中獎名單" maxlength="32" autocomplete="off"></label>
     <label for="award-prize-input">獎項名稱<input id="award-prize-input" type="text" maxlength="80" autocomplete="off" placeholder="選填，最多 80 字"></label>
     <button type="button" id="award-prev">上一頁</button>
     <button type="button" id="award-next">下一頁</button>
     <button type="button" id="award-clean" title="隱藏操作列，點畫面或按 Esc 還原">純截圖模式</button>
+    <button type="button" id="award-export">匯出中獎圖片</button>
     <button type="button" id="award-close">返回抽獎</button>
+    <p id="award-export-status" role="status" aria-live="polite"></p>
   </div>
+  <div id="award-progress" role="status" aria-live="polite" hidden><span id="award-progress-label"></span><progress id="award-progress-meter" max="1" value="0" aria-label="圖片匯出進度"></progress><button type="button" id="award-cancel">取消匯出</button></div>
 </section>
 <script src="/app.js" defer></script>
 </body>
