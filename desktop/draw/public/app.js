@@ -554,6 +554,9 @@ function render() {
   $('token-help').textContent = platform === 'fb'
     ? '請用粉專的 Page Access Token，關閉小工具後即清除。若使用 App Secret，請改用上方的首次設定。'
     : '使用 Instagram Login 核發的商業帳號權杖，需有 instagram_business_basic 與 instagram_business_manage_comments 權限。';
+  const partial=activity.source?.collection;
+  $('partial-warning').hidden=!partial;
+  $('partial-warning').textContent=partial ? '部分名單：已匯入 '+activity.comments.length+' 則主留言，已核對 '+partial.verifiedReplies+' 則回覆；貼文總數 '+partial.rawTotal+' 則，仍缺 '+partial.missing+' 則。將以目前名單抽獎。' : '';
   $('count').textContent = activity.comments.length;
   $('eligible').textContent = eligible;
   $('eligible-label').textContent = byComment ? '可抽選的留言' : '符合條件的帳號';
@@ -948,6 +951,15 @@ function instagramRoster(data) {
   return {comments,ids,title:'@'+data.pageName,link:data.postUrl};
 }
 
+function validPartialCollection(value,total) {
+  return value && Object.keys(value).length===5 && value.partial===true &&
+    ['stalled','timeout'].includes(value.reason) &&
+    Number.isInteger(value.rawTotal) && value.rawTotal>0 && value.rawTotal<=20000 &&
+    Number.isInteger(value.verifiedReplies) && value.verifiedReplies>=0 &&
+    Number.isInteger(value.missing) && value.missing>0 &&
+    value.rawTotal===total+value.verifiedReplies+value.missing;
+}
+
 function chromeRoster(data) {
   if (platform==='ig') return instagramRoster(data);
   const invalid = () => { throw new Error('姓名、個人檔案或留言編號無法配對。請重新開啟同一篇 Facebook 貼文。'); };
@@ -956,6 +968,7 @@ function chromeRoster(data) {
       typeof data.postUrl !== 'string' ||
       !/^https:\/\/www\.facebook\.com\/[a-z0-9][a-z0-9._-]{0,99}\/posts\/(?:\d{1,30}|pfbid[a-z0-9_-]{1,170})$/i.test(data.postUrl)) invalid();
   const total = data.comments.length;
+  if (Object.hasOwn(data,'collection') && !validPartialCollection(data.collection,total)) invalid();
   if (!total || total > 20000) throw new Error('一次可核對 1 至 20,000 則留言。');
   if (!Number.isInteger(data.expected) || data.expected < 1) {
     throw new Error('找不到確切的貼文留言總數。請在 Chrome 開啟單篇貼文，展開所有留言再試。');
@@ -1037,7 +1050,7 @@ function useChromePost(data) {
   if (excluded === comments.length) throw new Error('沒有可抽選的客戶留言，已保留原名單。');
   const eligible = comments.length - excluded;
   activity.comments = comments;
-  activity.source = {chrome:true, title:labels[platform]+' · '+incoming.title+(paired ? '（金鑰與 Chrome 已核對）' : '（Chrome）'), link:incoming.link};
+  activity.source = {chrome:true, collection:data.collection || null, title:labels[platform]+' · '+incoming.title+(paired ? '（金鑰與 Chrome 已核對）' : '（Chrome）'), link:incoming.link};
   activity.page = 0;
   $('chrome-setup').open = false;
   say('');

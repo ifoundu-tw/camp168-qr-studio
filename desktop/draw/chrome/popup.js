@@ -5,11 +5,22 @@ const $=id=>document.getElementById(id);
 let currentId;
 let timer;
 let revision=0;
+let diagnosticText='';
 function render(view) {
   $('platform').textContent=view.platform==='ig'?'Instagram':view.platform==='fb'?'Facebook':'FB／IG';
   $('excluded-label').textContent=view.platform==='fb'?'排除粉專':'排除發文者';
   $('status').className=view.style || '';
-  $('status').textContent=view.text;
+  const split=String(view.text||'').split('\n[FBDBG]\n');
+  $('status').textContent=split[0];
+  diagnosticText='';
+  try {
+    const data=JSON.parse(split[1]||'null');
+    if(data?.schema==='camp168-draw-debug-v1')diagnosticText=JSON.stringify(data,null,2);
+  }catch{}
+  $('debug-details').hidden=!diagnosticText;
+  $('debug-report').value=diagnosticText;
+  $('debug-copy').disabled=!diagnosticText;
+  $('debug-status').textContent='';
   $('retry').hidden=!view.retry;
   $('stop').hidden=!view.reading || Boolean(view.style);
   $('stop').disabled=false;
@@ -60,5 +71,9 @@ $('retry').onclick=start;
 $('stop').onclick=()=>{
   $('stop').disabled=true;
   void request('camp168:stop');
+};
+$('debug-copy').onclick=async()=>{
+  try {await navigator.clipboard.writeText(diagnosticText);$('debug-status').textContent='已複製除錯報告';}
+  catch {$('debug-report').focus();$('debug-report').select();$('debug-status').textContent='請按 Ctrl+C 複製';}
 };
 start();

@@ -17,3 +17,5 @@ button:disabled { cursor:default; color:#465778; background:#e6ecf6 }
 progress { width:100%; height:10px; accent-color:#00339e }
 #stop { color:#34445e; background:white; border:1px solid #a7b6cf }
 #stop:hover:enabled { background:#f1f5ff }
+
+#debug-details {margin:12px 0;font-size:12px} #debug-report {box-sizing:border-box;width:100%;resize:vertical;max-height:240px;font:11px monospace} #debug-copy {margin-top:8px}

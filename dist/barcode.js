@@ -158,6 +158,81 @@
     return ordered.map((label,index)=>(index && label.x-ordered[index-1].x>usual*1.4 ? ' ' : '')+label.text).join('');
   }
 
+  function captionInkBounds(svg,labels) {
+    if (typeof document === 'undefined' || !document.body) return;
+    const probe = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    probe.setAttribute('width','0');
+    probe.setAttribute('height','0');
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;overflow:hidden';
+    try {
+      document.body.append(probe);
+      for (const match of svg.matchAll(/<path\b[^>]*\bd="([^"]*)"[^>]* fill="#([0-9a-f]{6})"[^>]*\/>/gi)) {
+        const label = labels.get(match[2].toLowerCase());
+        if (!label || label.font.rotate) continue;
+        const path = document.createElementNS(probe.namespaceURI,'path');
+        path.setAttribute('d',match[1]);
+        probe.replaceChildren(path);
+        const box = path.getBBox();
+        if (box.width > 0 && box.height > 0 && Number.isFinite(box.y)) {
+          label.inkTop = Math.min(label.inkTop ?? Infinity,box.y);
+          label.inkBottom = Math.max(label.inkBottom ?? -Infinity,box.y+box.height);
+        }
+      }
+    } finally { probe.remove(); }
+  }
+
+  let captionMeasure, captionInk;
+  const captionMetrics = new Map();
+  function captionGlyphBounds(text,family,size,letterSpacing,scale,maxWidth) {
+    if (typeof document === 'undefined') return glyphBounds(text,family,size,{letterSpacing});
+    const key = JSON.stringify([text,family,size,letterSpacing,scale,maxWidth]);
+    if (captionMetrics.has(key)) return captionMetrics.get(key);
+    captionMeasure ??= document.createElement('canvas').getContext('2d');
+    captionMeasure.font = '400 '+(size*scale)+'px '+family;
+    captionMeasure.textAlign = 'left';
+    captionMeasure.textBaseline = 'alphabetic';
+    if ('letterSpacing' in captionMeasure) captionMeasure.letterSpacing = letterSpacing*scale+'px';
+    const metrics = captionMeasure.measureText(text);
+    if (!metrics.actualBoundingBoxAscent && !metrics.actualBoundingBoxDescent)
+      return glyphBounds(text,family,size,{letterSpacing});
+    const bounds = {left:-metrics.actualBoundingBoxLeft/scale,right:metrics.actualBoundingBoxRight/scale,
+      ascent:metrics.actualBoundingBoxAscent/scale,descent:metrics.actualBoundingBoxDescent/scale};
+    // Match the SVG's complete transform, including horizontal fitting. Font
+    // metrics alone leave visible headroom in some large or compressed fonts.
+    const fit = Math.min(1,maxWidth/Math.max(1,bounds.right-bounds.left));
+    const stripPad = 96;
+    captionInk ??= document.createElement('canvas');
+    captionInk.width = Math.max(1,Math.ceil((bounds.right-bounds.left)*fit*scale)+32);
+    captionInk.height = 256;
+    const context = captionInk.getContext('2d',{willReadFrequently:true});
+    context.font = '400 '+size+'px '+family;
+    context.textBaseline = 'alphabetic';
+    if ('letterSpacing' in context) context.letterSpacing = letterSpacing+'px';
+    context.setTransform(scale*fit,0,0,scale,16-bounds.left*scale*fit,stripPad);
+    context.fillText(text,0,bounds.ascent);
+    for (let y=0;y<captionInk.height;y++) {
+      const row = context.getImageData(0,y,captionInk.width,1).data;
+      if (row.some((alpha,index)=>index%4===3 && alpha>=128)) {
+        bounds.ascent -= (y-stripPad)/scale;
+        break;
+      }
+    }
+    context.resetTransform();
+    context.clearRect(0,0,captionInk.width,captionInk.height);
+    context.setTransform(scale*fit,0,0,scale,16-bounds.left*scale*fit,stripPad-bounds.descent*scale);
+    context.fillText(text,0,0);
+    for (let y=captionInk.height-1;y>=0;y--) {
+      const row = context.getImageData(0,y,captionInk.width,1).data;
+      if (row.some((alpha,index)=>index%4===3 && alpha>=128)) {
+        bounds.descent += (y+1-stripPad)/scale;
+        break;
+      }
+    }
+    if (captionMetrics.size >= 192) captionMetrics.clear();
+    captionMetrics.set(key,bounds);
+    return bounds;
+  }
+
   function svgWithCaption(spec,options,payload,style,outputWidth) {
     const drawing = bwipjs.drawingSVG();
     const original = {...drawing};
@@ -208,11 +283,13 @@
       original.text.call(this,x,y,text,marker,font);
     };
     let svg = bwipjs.render(options,drawing);
+    if (!localFamily && !enlarged) captionInkBounds(svg,labels);
     const [,viewWidth,viewHeight] = barcodeViewBox.exec(svg) || [];
     const numericWidth = Number(viewWidth);
+    const outputScale = outputWidth/numericWidth;
     const symbolCenter = (left+right)/2+padLeft;
     let lower = [...labels.values()].filter(label=>!label.font.rotate && label.y >= (top+bottom)/2);
-    if (enlarged && !lower.length && ['ean2','ean5'].includes(spec.bcid))
+    if (!lower.length && ['ean2','ean5'].includes(spec.bcid))
       lower = [...labels.values()].filter(label=>!label.font.rotate);
     const moduleDistance = (style.textDistance ?? 8)*numericWidth/outputWidth;
     const desiredTop = bottom+padTop+moduleDistance;
@@ -225,24 +302,28 @@
         const family = localFamily || fontFamily('mono');
         const size = style.textSize*options.scale;
         const letterSpacing = style.textGap*options.scale;
-        const bounds = glyphBounds(synthetic,family,size,{letterSpacing});
+        const maxWidth = Math.max(1,2*Math.min(symbolCenter,numericWidth-symbolCenter)-2*padLeft);
+        const bounds = captionGlyphBounds(synthetic,family,size,letterSpacing,outputScale,maxWidth);
         const {ascent,descent} = bounds;
         const baseline = desiredTop+ascent;
-        const maxWidth = Math.max(1,2*Math.min(symbolCenter,numericWidth-symbolCenter)-2*padLeft);
         replacementText = customText(synthetic,symbolCenter,baseline,size,family,ink,maxWidth,letterSpacing,bounds);
         finalHeight = Math.max(finalHeight,baseline+descent+padBottom);
       } else if (lower.length) {
         if (localFamily) for (const label of lower) {
           const letterSpacing = label.font.dx || 0;
-          label.bounds = glyphBounds(label.text,localFamily,label.font.height,{letterSpacing});
+          const maxWidth = lower.length === 1 ? Math.max(1,right-left) : Math.max(1,label.width);
+          label.bounds = captionGlyphBounds(label.text,localFamily,label.font.height,letterSpacing,outputScale,maxWidth);
           label.ascent = label.bounds.ascent;
           label.descent = label.bounds.descent;
         }
-        const oldTop = Math.min(...lower.map(label=>label.y+padTop-label.ascent));
+        const oldTop = Math.min(...lower.map(label=>!localFamily && Number.isFinite(label.inkTop)
+          ? label.inkTop : label.y+padTop-label.ascent));
         const shift = desiredTop-oldTop;
         for (const label of lower) {
           label.shift = shift;
-          finalHeight = Math.max(finalHeight,label.y+padTop+shift+label.descent+padBottom);
+          const inkBottom = !localFamily && Number.isFinite(label.inkBottom)
+            ? label.inkBottom : label.y+padTop+label.descent;
+          finalHeight = Math.max(finalHeight,inkBottom+shift+padBottom);
         }
       }
     }
@@ -265,7 +346,7 @@
       .replace('</svg>',()=>replacementText+'</svg>');
     if (enlarged && options.backgroundcolor)
       svg = svg.replace(/<svg\b[^>]*>/,opening=>opening+'\n'+
-        '<rect width="'+viewWidth+'" height="'+Math.ceil(finalHeight)+'" fill="#'+options.backgroundcolor+'"/>');
+        '<rect width="100%" height="100%" fill="#'+options.backgroundcolor+'"/>');
     return svg;
   }
 
@@ -299,7 +380,10 @@
     if (!viewBox || Number(viewBox[1]) <= 0) throw new UserError('無法取得條碼尺寸。');
     const height = Math.max(1,Math.ceil(width * Number(viewBox[2])/Number(viewBox[1])));
     if (height > 16384) throw new UserError('輸出高度過大，請縮小影像寬度、文字大小或條形高度。');
-    return svg.replace('<svg ','<svg width="'+width+'" height="'+height+'" preserveAspectRatio="xMinYMin meet" ');
+    // Include the rounded output's last pixel in the viewBox as well, so an
+    // opaque background does not leave a fractional transparent bottom row.
+    return svg.replace(barcodeViewBox,'viewBox="0 0 '+viewBox[1]+' '+(height*Number(viewBox[1])/width)+'"')
+      .replace('<svg ','<svg width="'+width+'" height="'+height+'" preserveAspectRatio="xMinYMin meet" ');
   }
 
   function csvRows(raw) {

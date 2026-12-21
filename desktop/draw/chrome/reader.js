@@ -396,7 +396,7 @@
       const verified = completedAudit;
       if (verified && verified.doc === doc && verified.url === target.url && verified.source === source &&
           verified.topTotal === total) {
-        if (audit.rawTotal !== verified.rawTotal || audit.rawTotal !== total + verified.replies.size) return 'count';
+        if (audit.rawTotal !== verified.rawTotal || (!verified.partial && audit.rawTotal !== total + verified.replies.size)) return 'count';
         for (const [id,proof] of audit.tops)
           if (!sameProof(verified.tops.get(id),proof)) return 'count';
         for (const [id,reply] of audit.replies)
@@ -470,7 +470,32 @@
   function replyButtons(scope,tops,source) {
     return [...scope.querySelectorAll('button,[role="button"]')].filter(el => {
       if (!visibleControl(el) || !named(el,replyMore) || el.closest('[role="menu"]')) return false;
-      const row = el.closest(rowSelector), pair = row && readRow(row);
+      let row = el.closest(rowSelector), pair = row && readRow(row);
+      if (!row) {
+        // Facebook also renders replies in a sibling branch of the parent.
+        // Accept only its bounded, two-branch thread wrapper, never the
+        // page/list root or a container holding multiple top-level comments.
+        for (let wrapper=el.parentElement, depth=0; wrapper && wrapper!==scope && depth<8; wrapper=wrapper.parentElement,depth++) {
+          if (wrapper.matches('body,main,[role="main"],[role="dialog"],[role="feed"],form')) break;
+          const articles=[...wrapper.querySelectorAll(rowSelector)];
+          if (!articles.length) continue;
+          const branches=[...wrapper.children];
+          if (wrapper.tagName!=='DIV' || branches.length!==2 || branches.some(branch=>branch.tagName!=='DIV' || branch.matches(rowSelector)) ||
+              !branches[1].contains(el) || articles.length>32) break;
+          const parents=articles.map(article=>({row:article,pair:readRow(article)})).filter(item=>item.pair);
+          if (parents.length!==1) break;
+          const parent=parents[0];
+          if (!branches[0].contains(parent.row) || parent.row.closest(hidden) ||
+              !(parent.row.compareDocumentPosition(el)&4) || parent.pair.source.url!==source ||
+              !sameProof(tops.get(parent.pair.stamp.id),topProof(parent.pair))) break;
+          const valid=articles.every(article=>article===parent.row || (()=>{
+            const reply=readReplyRow(article);
+            return reply && reply.parentId===parent.pair.stamp.id && validReply(reply,tops);
+          })());
+          if (valid) {row=parent.row;pair=parent.pair;}
+          break;
+        }
+      }
       if (!pair || pair.source.url !== source || !sameProof(tops.get(pair.stamp.id),topProof(pair))) return false;
       // Only the parent's ordinary view-replies control, never a button in
       // message content, a nested reply, or an unrelated article.
@@ -499,16 +524,64 @@
   // Trigger only ordinary controls in this post. Check each batch as it
   // appears so a recycled DOM row never changes the roster by position.
   globalThis.expandDrawPost = async function expandDrawPost(doc, postUrl, options = {}) {
-    const {signal,onProgress,timeoutMs=115000,idleMs=12000} = options;
+    const {signal,onProgress,timeoutMs=115000,idleMs=12000,allowIncomplete=true} = options;
     const target = post(facebook(postUrl));
     const start = Date.now(), rows = new Map();
     const tops = new Map(), replyCandidates = new Map(), replies = new Map();
     completedAudit = null;
     let changedAt=start, lastAction=0, latest, expected=null, filterChecked=false;
     let lastProgress='', lastNudge=0, lastPressed=null, previousCount=0;
+    let failureCode='FBDBG-FAILED';
+    const trace=[];
+    function note(action) {
+      trace.push({ms:Date.now()-start,action,top:rows.size,replies:replies.size,expected});
+      if(trace.length>40)trace.shift();
+    }
+    function diagnostic() {
+      const report={schema:'camp168-draw-debug-v1',readerVersion:'2026.12.21.4',code:failureCode,
+        elapsedMs:Date.now()-start,idleMs:Date.now()-changedAt,
+        counts:{expected,top:rows.size,verifiedReplies:replies.size,replyCandidates:replyCandidates.size,
+          accounted:rows.size+replies.size,missing:expected===null?null:expected-rows.size-replies.size},trace};
+      try {
+        const scope=liveScope(doc,target);
+        report.page={ready:doc.readyState,visibility:doc.visibilityState,scopeFound:Boolean(scope)};
+        if(!scope)return report;
+        const articles=[...scope.querySelectorAll(rowSelector)];
+        report.dom={articles:articles.length,hidden:0,top:0,replies:0,unparsed:0,unparsedWithReplyLink:0};
+        for(const row of articles) {
+          if(row.closest(hidden)){report.dom.hidden++;continue;}
+          if(readRow(row))report.dom.top++;
+          else if(readReplyRow(row))report.dom.replies++;
+          else {report.dom.unparsed++;if(row.querySelector('a[href*="reply_comment_id="]'))report.dom.unparsedWithReplyLink++;}
+        }
+        report.unverifiedReplies={parentMissing:0,postMismatch:0,sourceMismatch:0,other:0};
+        for(const reply of replyCandidates.values()) {
+          if(validReply(reply,tops))continue;
+          const parent=tops.get(reply.parentId);
+          report.unverifiedReplies[!parent?'parentMissing':parent.postId!==reply.postId?'postMismatch':parent.source!==reply.source?'sourceMismatch':'other']++;
+        }
+        const eligible=new Set(replyButtons(scope,tops,latest?.postUrl));
+        const controls=buttons(scope);
+        report.controls={more:controls.filter(el=>named(el,more)).length,hiddenMore:controls.filter(el=>named(el,hiddenMore)).length,filter:controls.filter(el=>named(el,currentFilter)).length,replyEligible:eligible.size,replyCandidates:[]};
+        for(const el of scope.querySelectorAll('button,[role="button"]')) {
+          if(!named(el,replyMore))continue;
+          const item={visible:visibleControl(el),eligible:eligible.has(el),inArticle:Boolean(el.closest(rowSelector)),ancestors:[]};
+          for(let p=el.parentElement,depth=0;p&&p!==scope&&depth<8;p=p.parentElement,depth++) {
+            item.ancestors.push({tag:['DIV','SPAN','UL','LI','SECTION','ARTICLE','MAIN'].includes(p.tagName)?p.tagName:'OTHER',children:p.children.length,articles:p.querySelectorAll(rowSelector).length});
+          }
+          report.controls.replyCandidates.push(item);
+          if(report.controls.replyCandidates.length===12)break;
+        }
+        const last=[...scope.querySelectorAll(rowSelector+' a[href*="comment_id="]')].reverse().find(el=>post(facebook(el.getAttribute('href')))?.url===latest?.postUrl&&!el.closest(hidden));
+        const area=scrollArea(last,scope,doc);
+        report.scroll=area?{top:Math.round(area.scrollTop),height:area.scrollHeight,client:area.clientHeight,atEnd:area.scrollHeight-area.clientHeight-area.scrollTop<=3}:null;
+        report.loading=scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]').length;
+      }catch{report.probeFailed=true;}
+      return report;
+    }
     const progress = phase => {
       const stamp = [rows.size,expected,phase].join(':');
-      if (stamp !== lastProgress) onProgress?.({loaded:rows.size,expected,phase});
+      if (stamp !== lastProgress) {note('progress');onProgress?.({loaded:rows.size,expected,phase});}
       lastProgress=stamp;
     };
     function check() {
@@ -516,10 +589,12 @@
       if (!target || !doc.defaultView || post(facebook(doc.location.href))?.url !== target.url)
         throw new Error('貼文已變更，已停止讀取。');
       if (Date.now()-start >= timeoutMs || Date.now()-changedAt >= idleMs) {
-        throw new Error('已讀 ' + rows.size + '／' + (expected ?? '？') +
-          ' 則，無法繼續載入。請確認仍在原貼文且登入有效，再開啟擴充功能。筆數未齊不會傳送。');
+        failureCode=Date.now()-start>=timeoutMs?'FBDBG-TIMEOUT':'FBDBG-STALLED';
+        throw new Error('已核對 ' + rows.size + ' 則主留言、' + replies.size + ' 則回覆，合計 ' +
+          (rows.size + replies.size) + '／' + (expected ?? '？') + ' 則。仍有留言或回覆無法載入，尚未傳送。請保留原貼文，再開啟擴充功能重試。');
       }
     }
+    try {
     while (true) {
       check();
       const scope = liveScope(doc,target);
@@ -625,6 +700,7 @@
           lastPressed=button;
           lastAction=now;
           button.scrollIntoView({block:'nearest',behavior:'instant'});
+          note(named(button,replyMore)?'click-replies':named(button,hiddenMore)?'click-hidden':'click-more');
           button.click();
         }
       } else {
@@ -642,6 +718,23 @@
         }
       }
       await pause(380,signal);
+    }
+    } catch(error) {
+      const report=diagnostic();
+      globalThis.camp168DrawDiagnostics=report;
+      // The owner permits sending the verified subset when loading stalls.
+      // URL, identity, duplicate and conflicting-proof failures still abort.
+      if(allowIncomplete && ['FBDBG-STALLED','FBDBG-TIMEOUT'].includes(failureCode) &&
+          latest && rows.size>0 && Number.isInteger(expected) && expected>rows.size+replies.size &&
+          !signal?.aborted && post(facebook(doc.location.href))?.url===target?.url) {
+        completedAudit={doc,url:target.url,source:latest.postUrl,rawTotal:expected,
+          topTotal:rows.size,tops:new Map(tops),replies:new Map(replies),partial:true};
+        const collection={partial:true,rawTotal:expected,verifiedReplies:replies.size,
+          missing:expected-rows.size-replies.size,reason:failureCode==='FBDBG-STALLED'?'stalled':'timeout'};
+        return {...latest,expected:rows.size,comments:[...rows.values()],collection};
+      }
+      error.message+='\n[FBDBG]\n'+JSON.stringify(report);
+      throw error;
     }
   };
 })();

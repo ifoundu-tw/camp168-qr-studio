@@ -200,6 +200,7 @@ let avatarJob = '';
 const viewOf = job => ({ok:true,id:job.id,...job.view});
 
 function show(job,text,style='',retry=false) {
+  if(style==='success' && job.collection) text='部分名單已送入（仍缺 '+job.collection.missing+' 則）。'+text;
   Object.assign(job.view,{text,style,retry});
 }
 function urlError(job,text=changed) { show(job,text,'error',true); }
@@ -306,6 +307,7 @@ async function receivePost(job) {
     return show(job,snapshot.error,'error');
   }
   const {data}=snapshot;
+  job.collection=data?.collection;
   if (data?.schema!==(ig?igSchema:service) || !Array.isArray(data.comments)) throw new Error();
   const count=data.comments.length;
   if (!checkLinks(data,post)) return urlError(job,'留言連結與貼文網址不符，沒有送出。請確認貼文後按「重試」。');

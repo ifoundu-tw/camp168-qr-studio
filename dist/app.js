@@ -24,6 +24,21 @@
   const barcodeDefaults = Object.fromEntries(barcodeControls.map(el=>[el.dataset.barcodeSetting,barcodeControlValue(el)]));
   let barcodeStyle = {...barcodeDefaults};
   let barcodeImport;
+  function barcodeSettingsError() {
+    let error = '';
+    for (const el of barcodeControls) {
+      const invalid = !el.closest('[hidden]') && (!el.validity.valid ||
+        (el.type === 'number' && (el.value === '' || !Number.isFinite(el.valueAsNumber))));
+      if (invalid) el.setAttribute('aria-invalid','true');
+      else el.removeAttribute('aria-invalid');
+      if (!invalid || error) continue;
+      const name = el.closest('label')?.firstChild.textContent.trim() || '條碼設定';
+      error = el.value === '' || el.validity.badInput ? name+'請輸入數值。'
+        : el.validity.rangeUnderflow || el.validity.rangeOverflow ? name+'需介於 '+el.min+' 到 '+el.max+'。'
+        : el.validity.stepMismatch ? name+'請依 '+(el.step || '1')+' 為單位輸入。' : name+'的數值不正確。';
+    }
+    return error;
+  }
   const paneButtons = [...document.querySelectorAll('[data-pane-target]')];
   const narrowView = matchMedia('(max-width: 699px)');
   const shell = document.querySelector('.app-shell');
@@ -370,7 +385,7 @@
 
   function updateButtons() {
     $('downloadOne').disabled = busy || !$('qrImage').getAttribute('src');
-    $('downloadAll').disabled = busy || !items.length || inputBlocked;
+    $('downloadAll').disabled = busy || !items.length || inputBlocked || (mode === 'barcode' && Boolean(barcodeSettingsError()));
   }
 
   function syncFontSize({actual = 0,fit = 0} = {}) {
@@ -419,6 +434,8 @@
     try {
       const size = Number(value('size'));
       if (item.barcode) {
+        const settingError = barcodeSettingsError();
+        if (settingError) throw new UserError(settingError);
         barcodeSpec = CampBarcode.get(item.barcode);
         svg = svgBlob(item,barcodeStyle,size);
       } else {
@@ -580,6 +597,7 @@
 
   async function exportFiles(all) {
     if (busy) return;
+    if (mode === 'barcode' && barcodeSettingsError()) return;
     const selected = all ? [...items] : [itemNow()].filter(Boolean);
     if (!selected.length) return;
     const format = value('format'), size = Number(value('size')), look = {...(mode === 'barcode' ? barcodeStyle : settings)};
@@ -775,7 +793,7 @@
   });
 
   for (const el of barcodeControls) el.addEventListener('input',() => {
-    if (!el.validity.valid || (el.type === 'number' && el.value === '')) return;
+    if (!el.validity.valid || (el.type === 'number' && el.value === '')) { render(); return; }
     barcodeStyle[el.dataset.barcodeSetting] = barcodeControlValue(el);
     if (el.dataset.barcodeSetting === 'text') $('barcodeTextSettings').hidden = !barcodeStyle.text;
     render();

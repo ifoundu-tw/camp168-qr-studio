@@ -19,10 +19,20 @@ const jpegEnd = Buffer.from([0xff,0xd9]);
 
 // Keep only the expected wire format in memory. The draw UI separately
 // checks the post, profile URLs, comment IDs and completeness before import.
+function validPartialCollection(value,total) {
+  return value && Object.keys(value).length===5 && value.partial===true &&
+    ['stalled','timeout'].includes(value.reason) &&
+    Number.isInteger(value.rawTotal) && value.rawTotal>0 && value.rawTotal<=20000 &&
+    Number.isInteger(value.verifiedReplies) && value.verifiedReplies>=0 &&
+    Number.isInteger(value.missing) && value.missing>0 &&
+    value.rawTotal===total+value.verifiedReplies+value.missing;
+}
+
 function validRoster(value,platform) {
   const instagram=platform==='ig';
   const valid=value?.schema === (instagram ? instagramSchema : schema) &&
-    Object.keys(value).length === (instagram ? 6 : 5) &&
+    Object.keys(value).length === (instagram ? 6 : Object.hasOwn(value,'collection') ? 6 : 5) &&
+    (!Object.hasOwn(value,'collection') || (!instagram && value.expected===value.comments?.length && validPartialCollection(value.collection,value.comments.length))) &&
     typeof value.postUrl === 'string' && typeof value.pageName === 'string' &&
     (value.expected === null || (Number.isInteger(value.expected) && value.expected > 0 && value.expected <= 20000)) &&
     Array.isArray(value.comments) && value.comments.length > 0 && value.comments.length <= 20000 &&

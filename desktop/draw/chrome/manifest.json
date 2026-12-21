@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "106",
   "name": "美工必備小工具 · 留言抽獎",
-  "version": "2026.12.20.1",
+  "version": "2026.12.21.4",
   "description": "點選後自動核對 Facebook 或 Instagram 貼文和留言，將名單和頭像縮圖送到這台電腦上的美工小工具。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5nh7Bl3i3wEwT29CMnhH25Xbw/PIUACGB1u55u7z4k3wLFTRflYJ2Cnvj6XTrc/AgMz8E5K7rDvWI3J0/HmzXIX5GfTX154K5Rc+T92EaGHZ0aziNri9MfGLbIacp8GL4OolESD0CO4pVIYOQLtmFImfqEs0z0ULgK12NSwWXgU8bumh6SB1M0EH5tyYF/93E/avZzWMQ8zEkn4oFBAW02vPwv4M3+sIZ5LFmzVXQRha2hwZ8+HMA19Unx6kpUG7xfNGcFU6yrILwywyaCSHbpHOeoY88AgFdnSsogztZ5Fg1ZU3ZP9TVzK6XmyiMs+Gnoh+Aps2YGiaDMlbACfvLwIDAQAB",
   "permissions": [

@@ -45,7 +45,7 @@ async function main() {
       return route.abort();
     });
 
-    async function scenario(name, html, setup, expectSuccess = true, entryUrl = post) {
+    async function scenario(name, html, setup, expectSuccess = true, entryUrl = post, allowPartial = false) {
       const page = await context.newPage();
       await page.route(entryUrl, route => route.fulfill({status:200, contentType:'text/html', body:html}));
       try {
@@ -62,25 +62,27 @@ async function main() {
         });
         if (setup) await setup(page);
         await page.addScriptTag({path:script});
-        const outcome = await page.evaluate(async () => {
+        const outcome = await page.evaluate(async allowPartial => {
           const progress = [];
           try {
             const data = await expandDrawPost(document, location.href, {
-              timeoutMs:2500, idleMs:1100, onProgress: value => progress.push(value)
+              timeoutMs:2500, idleMs:1100, allowIncomplete:allowPartial, onProgress: value => progress.push(value)
             });
             const confirmed = confirmDrawPost(document, location.href, data.postUrl, data.expected);
-            document.getElementById('raw').setAttribute('aria-label', '回應離線粉專的貼文，4則留言');
+            const raw=document.getElementById('raw'); const count=Number(/([0-9]+)則留言/.exec(raw.getAttribute('aria-label'))[1]);
+            raw.setAttribute('aria-label', '回應離線粉專的貼文，'+(count+1)+'則留言');
             const changed = confirmDrawPost(document, location.href, data.postUrl, data.expected);
             return {data, confirmed, changed, progress, clicks:qaClicks,
               mountedReplies:document.querySelectorAll('[href*="reply_comment_id="]').length};
           } catch (error) {
             return {error:error.message, progress, clicks:qaClicks};
           }
-        });
+        },allowPartial);
         assert.deepEqual(outcome.clicks, [], name + ': unsafe UI was activated');
         if (expectSuccess) {
           assert(!outcome.error, name + ': ' + outcome.error);
-          assert.deepEqual(Object.keys(outcome.data).sort(), ['comments','expected','pageName','postUrl','schema']);
+          assert.deepEqual(Object.keys(outcome.data).sort(), (allowPartial?['collection','comments','expected','pageName','postUrl','schema']:['comments','expected','pageName','postUrl','schema']));
+          if(allowPartial){assert.equal(outcome.data.collection.missing,1);assert.equal(outcome.data.collection.rawTotal,3);assert.equal(outcome.data.collection.partial,true);}
           assert.equal(outcome.data.expected, 2, name + ': top-level expected count');
           assert.equal(outcome.data.comments.length, 2, name + ': top-level roster length');
           assert.deepEqual(outcome.data.comments.map(row => row.id).sort(), [first, second]);
@@ -89,11 +91,20 @@ async function main() {
           assert(!JSON.stringify(outcome.data).includes('replyIds'), name + ': audit leaked to wire');
         } else {
           assert(outcome.error, name + ': unverified difference was accepted');
+          const report=JSON.parse(outcome.error.split('\n[FBDBG]\n')[1]);
+          assert.equal(report.schema,'camp168-draw-debug-v1');
+          assert.equal(report.counts.accounted,report.counts.top+report.counts.verifiedReplies);
+          assert.equal(report.counts.missing,report.counts.expected===null?null:report.counts.expected-report.counts.accounted);
+          assert(report.controls && report.dom && report.trace.length<=40);
+          assert.doesNotMatch(JSON.stringify(report),/離線使用者|聖誕|facebook\.com|profileUrl|comment_id|100000000000000/);
+
         }
         results.push({name, result:'pass'});
         return outcome;
       } finally { await page.close(); }
     }
+
+    await scenario('authorized partial sends verified top2 and records missing1',documentHtml(article(first)+article(second)),null,true,post,true);
 
     const validReply = article(child, {parent:first, text:'我想抽聖誕禮物，台中自取'});
     const both = article(first, {nested:validReply}) + article(second);
@@ -113,6 +124,16 @@ async function main() {
         };
       }, validReply));
     assert(expanded.mountedReplies > 0, 'reply expansion did not render the child');
+
+    const siblingThread=(parent,button='<button id="expand-replies">查看1則回覆</button>')=>'<div><div>'+parent+'</div><div>'+button+'<div id="reply-slot"></div></div></div>';
+    const showSibling = reply => page => page.evaluate(reply => {
+      document.getElementById('expand-replies').onclick=event=>{event.currentTarget.remove();document.getElementById('reply-slot').innerHTML=reply;};
+    },reply);
+    await scenario('expands bounded sibling reply branch',documentHtml(siblingThread(article(first))+article(second)),showSibling(validReply));
+    await scenario('two sibling replies explain raw4 without changing top roster',documentHtml(siblingThread(article(first),' <button id="expand-replies">查看2則回覆</button>')+article(second),4),showSibling(validReply+article('100000000000000004',{parent:first})));
+    await scenario('ambiguous sibling container is never clicked',documentHtml(siblingThread(article(first)+article(second),'<button data-unsafe="ambiguous">查看1則回覆</button>')),null,false);
+    await scenario('sibling reply control before parent is ignored',documentHtml('<div><div><button data-unsafe="before-parent">查看1則回覆</button></div><div>'+article(first)+'</div></div>'+article(second)),null,false);
+    await scenario('unverified sibling parent is ignored',documentHtml(siblingThread('<div role="article" aria-label="unverified">unverified</div>','<button data-unsafe="unverified">查看1則回覆</button>')+article(first)+article(second)),null,false);
 
     for (const [name, options] of [
       ['reply timestamp from different post', {source:origin+'/FakeBusiness/posts/200003'}],
