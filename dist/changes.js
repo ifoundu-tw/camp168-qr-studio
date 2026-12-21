@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  const publishedAt = Date.parse('2026-12-21T11:30:01+08:00');
+  const publishedAt = Date.parse("2026-12-21T04:42:23.762Z");
   const highlightEndsAt = publishedAt + 7*24*60*60*1000;
   const notes = [
-    '修正 Barcode 文字與條碼距離、預覽更新及本機字型邊界，預覽與 PNG／SVG 匯出一致。'
+    '分組抽獎支援按讚分享核對、同組遞補及撤回，跨組不重複中獎。'
   ];
 
   const version = globalThis.camp168AppVersion;

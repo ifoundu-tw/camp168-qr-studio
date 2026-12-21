@@ -123,7 +123,7 @@ check('capacity case of 1000 slots terminates with unique accounts',()=>{
       Object.assign(a,{drawMode:'groups',commentMode:'any',mentionMinimum:'',like:false,share:false,draw:null},other);render();
     },{g,rows,other});
     await setup(groups,comments,{like:true});
-    assert.equal(await page.locator('#draw').isDisabled(),true);assert.match(await page.locator('#draw-help').textContent(),/按讚、分享/);assert.equal(await page.locator('#require-like').isChecked(),true);checks.push('group draw blocks manual conditions without silently clearing them');
+    assert.equal(await page.locator('#draw').isDisabled(),false);assert.equal(await page.locator('#require-like').isChecked(),true);checks.push('group draw supports manual conditions without clearing them');
     await setup(groups,[entry('shared','Alpha Beta')]);
     assert.equal(await page.locator('#draw').isDisabled(),true);assert.match(await page.locator('#draw-help').textContent(),/跨組帳號重複/);checks.push('UI prevents an impossible cross-group draw');
     await setup(groups,[entry('shared','Alpha Beta'),entry('onlyA','Alpha')]);
